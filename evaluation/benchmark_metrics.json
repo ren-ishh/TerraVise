@@ -1,5 +1,5 @@
 {
-  "generated_at_utc": "2026-12-12T14:58:13.349039+00:00",
+  "generated_at_utc": "2026-12-14T09:28:23.469172+00:00",
   "checkpoint": {
     "path": "models/optical_sar_fusion.pt",
     "exists": true,
@@ -7,9 +7,9 @@
     "sha256": "50cb61893523a1c0996fa99df0f0705d213bd960cbe97a6ef7a8261675e97a98"
   },
   "commands": {
-    "train_kaggle_t4x2": "python scripts/train_optical_sar.py --data-source lmdb --max-train-samples 100000 --max-val-samples 500 --epochs 10 --batch-size 16 --unfreeze-layers 4 --no-use-pos-weight",
+    "train_kaggle_t4x2": "python scripts/train_optical_sar.py --data-source lmdb --max-train-samples 2500 --max-val-samples 500 --epochs 8 --batch-size 32",
     "evaluate_bigearthnet_test": "python scripts/evaluate_benchmarks.py --bigearthnet-max-test 500",
-    "evaluate_with_rsvqa": "python scripts/evaluate_benchmarks.py --bigearthnet-max-test 500 --eval-rsvqa --rsvqa-limit 0 --rsvqa-model-path models/blip_vqa_rsvqa --rsvqa-heldout-only"
+    "evaluate_with_rsvqa": "python scripts/evaluate_benchmarks.py --bigearthnet-max-test 500 --eval-rsvqa --rsvqa-limit 0 --rsvqa-model-path models/blip_vqa_rsvqa --rsvqa-heldout-only --cdvqa-limit 200 --vrsbench-limit 0"
   },
   "benchmarks": {
     "BigEarthNet": {
@@ -29,7 +29,7 @@
       "checkpoint_val_metrics": {
         "before_val": {
           "label_accuracy": 0.680235294117647,
-          "exact_match_accuracy": 0,
+          "exact_match_accuracy": 0.0,
           "micro_f1": 0.3170854271356784,
           "macro_f1": 0.13105755579567824,
           "map": 0.23963079014769675,
@@ -45,7 +45,7 @@
         },
         "history": [
           {
-            "epoch": 1,
+            "epoch": 1.0,
             "lr_head": 0.0005,
             "train_loss": 0.32740238674527056,
             "val_label_accuracy": 0.8868235294117647,
@@ -56,7 +56,7 @@
             "val_loss": 0.2474141387939453
           },
           {
-            "epoch": 2,
+            "epoch": 2.0,
             "lr_head": 0.0004849533088860842,
             "train_loss": 0.25233591545268685,
             "val_label_accuracy": 0.8894117647058823,
@@ -67,7 +67,7 @@
             "val_loss": 0.23688648355007172
           },
           {
-            "epoch": 3,
+            "epoch": 3.0,
             "lr_head": 0.000441628088558185,
             "train_loss": 0.2272954006819741,
             "val_label_accuracy": 0.894235294117647,
@@ -78,7 +78,7 @@
             "val_loss": 0.2283372130393982
           },
           {
-            "epoch": 4,
+            "epoch": 4.0,
             "lr_head": 0.00037525000000000004,
             "train_loss": 0.2046389753726115,
             "val_label_accuracy": 0.8914117647058823,
@@ -89,7 +89,7 @@
             "val_loss": 0.2286835732460022
           },
           {
-            "epoch": 5,
+            "epoch": 5.0,
             "lr_head": 0.0002938252203278992,
             "train_loss": 0.17445824327522155,
             "val_label_accuracy": 0.8883529411764706,
@@ -100,7 +100,7 @@
             "val_loss": 0.24519835436344148
           },
           {
-            "epoch": 6,
+            "epoch": 6.0,
             "lr_head": 0.0002071747796721009,
             "train_loss": 0.13758796027627265,
             "val_label_accuracy": 0.8927058823529411,
@@ -131,7 +131,7 @@
         },
         "rural_urban": {
           "count": 5,
-          "exact_match_accuracy": 1
+          "exact_match_accuracy": 1.0
         },
         "numeric": {
           "count": 117,
@@ -140,16 +140,90 @@
       }
     },
     "CDVQA": {
-      "status": "blocked_missing_images",
+      "status": "evaluated",
       "dataset": "CDVQA (via TEOChatlas)",
-      "annotation_rows": 39686,
-      "reason": "CDVQA.json references TEOChatlas/eval/External_images/CDVQA/*_1.png and *_2.png, which are not present in datasets/cdvqa/eval/TEOChatlas_images/ (only fMoW, QFabric, S2Looking, xBD are extracted)."
+      "split": "eval",
+      "method": "openai/clip-vit-base-patch32 \u00b7 patch feature difference & zero-shot class similarity",
+      "unique_images_verified": 1936,
+      "unique_pairs_evaluated": 5,
+      "num_evaluated": 200,
+      "exact_match_accuracy": 0.35,
+      "category_breakdown": {
+        "yes_no": {
+          "count": 115,
+          "exact_match_accuracy": 0.45217391304347826
+        },
+        "percentage": {
+          "count": 39,
+          "exact_match_accuracy": 0.05128205128205128
+        },
+        "land_cover_type": {
+          "count": 46,
+          "exact_match_accuracy": 0.34782608695652173
+        }
+      }
     },
     "VRSBench": {
-      "status": "blocked_missing_images",
+      "status": "evaluated",
       "dataset": "xiang709/VRSBench",
-      "annotation_rows": 250,
-      "reason": "vrsbench_250.json is present locally, but the corresponding VRSBench PNG image files were not downloaded."
+      "split": "validation",
+      "model": "Salesforce/blip-vqa-base",
+      "images_verified": 250,
+      "num_images_evaluated": 250,
+      "num_evaluated": 1016,
+      "exact_match_accuracy": 0.41633858267716534,
+      "relaxed_match_accuracy": 0.4744094488188976,
+      "mean_confidence": 0.6785467340910363,
+      "category_breakdown": {
+        "image": {
+          "count": 10,
+          "exact_match_accuracy": 0.6
+        },
+        "object category": {
+          "count": 232,
+          "exact_match_accuracy": 0.17672413793103448
+        },
+        "object color": {
+          "count": 105,
+          "exact_match_accuracy": 0.5523809523809524
+        },
+        "object direction": {
+          "count": 17,
+          "exact_match_accuracy": 0.23529411764705882
+        },
+        "object existence": {
+          "count": 271,
+          "exact_match_accuracy": 0.7638376383763837
+        },
+        "object position": {
+          "count": 122,
+          "exact_match_accuracy": 0.28688524590163933
+        },
+        "object quantity": {
+          "count": 128,
+          "exact_match_accuracy": 0.265625
+        },
+        "object shape": {
+          "count": 36,
+          "exact_match_accuracy": 0.19444444444444445
+        },
+        "object size": {
+          "count": 32,
+          "exact_match_accuracy": 0.25
+        },
+        "reasoning": {
+          "count": 13,
+          "exact_match_accuracy": 0.5384615384615384
+        },
+        "rural or urban": {
+          "count": 13,
+          "exact_match_accuracy": 0.6923076923076923
+        },
+        "scene type": {
+          "count": 37,
+          "exact_match_accuracy": 0.1891891891891892
+        }
+      }
     }
   },
   "demo_optical_sar_checks": []

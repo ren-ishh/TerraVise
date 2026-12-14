@@ -22,8 +22,10 @@
     "local_path": "datasets/cdvqa/",
     "annotations_file": "datasets/cdvqa/eval/CDVQA.json",
     "annotation_rows": 39686,
-    "external_cdvqa_images_present": false,
+    "external_cdvqa_images_present": true,
+    "local_image_count": 1936,
     "available_teochatlas_subsets": [
+      "External_images",
       "QFabric",
       "S2Looking",
       "fMoW",
@@ -34,7 +36,7 @@
     "local_path": "datasets/vrsbench/",
     "annotations_file": "datasets/vrsbench/vrsbench_250.json",
     "annotation_rows": 250,
-    "images_present": false,
-    "local_image_count": 0
+    "images_present": true,
+    "local_image_count": 250
   }
 }
