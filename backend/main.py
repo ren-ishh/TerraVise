@@ -18,6 +18,7 @@ from agent.trace_logger import make_trace
 from agent.validation import validate_inputs
 from agent.tools.single_image import answer_question, caption_image, ground_query
 from agent.tools.paired_image import compare_changes, fuse_optical_sar
+from agent.tools.model_cache import get_active_blip_vqa_model_id
 
 ROOT = Path(__file__).resolve().parents[1]
 FRONTEND = ROOT / "frontend"
@@ -82,7 +83,7 @@ async def ask(
     try:
         if route.task == "vqa":
             result = answer_question(contents[0], files[0].name, query)
-            model_used = "Salesforce/blip-vqa-base"
+            model_used = get_active_blip_vqa_model_id()
         elif route.task == "captioning":
             result = caption_image(contents[0], files[0].name)
             model_used = "Salesforce/blip-image-captioning-base"
