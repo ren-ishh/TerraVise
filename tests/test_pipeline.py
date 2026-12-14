@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 from io import BytesIO
 from pathlib import Path
+import sys
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import Mock
 
@@ -15,6 +17,91 @@ from PIL import Image
 from agent import router
 from agent.router import Route
 from backend import main as backend_main
+
+
+def _install_mock_blip_loaders(monkeypatch: pytest.MonkeyPatch, calls: list[tuple[str, str, dict[str, Any]]]) -> None:
+    class FakeModel:
+        def to(self, _device: str) -> "FakeModel":
+            return self
+
+        def eval(self) -> "FakeModel":
+            return self
+
+    class FakeProcessor:
+        @classmethod
+        def from_pretrained(cls, model_id: str, **kwargs: Any) -> "FakeProcessor":
+            calls.append(("processor", model_id, kwargs))
+            return cls()
+
+    class FakeVQA:
+        @classmethod
+        def from_pretrained(cls, model_id: str, **kwargs: Any) -> FakeModel:
+            calls.append(("vqa", model_id, kwargs))
+            return FakeModel()
+
+    class FakeCaption:
+        @classmethod
+        def from_pretrained(cls, model_id: str, **kwargs: Any) -> FakeModel:
+            calls.append(("caption", model_id, kwargs))
+            return FakeModel()
+
+    monkeypatch.setitem(
+        sys.modules,
+        "transformers",
+        SimpleNamespace(
+            BlipProcessor=FakeProcessor,
+            BlipForQuestionAnswering=FakeVQA,
+            BlipForConditionalGeneration=FakeCaption,
+        ),
+    )
+
+
+def test_model_cache_prefers_local_rsvqa_checkpoint(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from agent.tools import model_cache
+
+    checkpoint = tmp_path / "blip_vqa_rsvqa"
+    checkpoint.mkdir()
+    (checkpoint / "config.json").write_text("{}", encoding="utf-8")
+    (checkpoint / "model.safetensors").write_bytes(b"mock checkpoint")
+    (checkpoint / "val_split.json").write_text("[]", encoding="utf-8")
+    monkeypatch.setattr(model_cache, "BLIP_VQA_RSVQA_DIR", checkpoint)
+    monkeypatch.setattr(model_cache, "_active_vqa_model_id", model_cache.BLIP_VQA_BASE_ID)
+    calls: list[tuple[str, str, dict[str, Any]]] = []
+    _install_mock_blip_loaders(monkeypatch, calls)
+    model_cache.load_blip_models.cache_clear()
+    try:
+        model_cache.load_blip_models()
+        model_cache.load_blip_models()
+    finally:
+        model_cache.load_blip_models.cache_clear()
+
+    vqa_loads = [call for call in calls if call[0] == "vqa"]
+    assert vqa_loads == [("vqa", str(checkpoint), {"local_files_only": True})]
+    assert {call[0] for call in calls} == {"processor", "vqa", "caption"}
+    assert len(calls) == 3
+    assert model_cache.get_active_blip_vqa_model_id() == model_cache.BLIP_VQA_RSVQA_MODEL_ID
+
+
+def test_model_cache_falls_back_to_base_when_rsvqa_checkpoint_is_missing(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from agent.tools import model_cache
+
+    monkeypatch.setattr(model_cache, "BLIP_VQA_RSVQA_DIR", tmp_path / "not-installed")
+    monkeypatch.setattr(model_cache, "_active_vqa_model_id", "stale-model-id")
+    calls: list[tuple[str, str, dict[str, Any]]] = []
+    _install_mock_blip_loaders(monkeypatch, calls)
+    model_cache.load_blip_models.cache_clear()
+    try:
+        model_cache.load_blip_models()
+    finally:
+        model_cache.load_blip_models.cache_clear()
+
+    assert [call for call in calls if call[0] == "vqa"] == [
+        ("vqa", model_cache.BLIP_VQA_BASE_ID, {})
+    ]
+    assert model_cache.get_active_blip_vqa_model_id() == model_cache.BLIP_VQA_BASE_ID
 
 
 @pytest.fixture
@@ -222,7 +309,7 @@ def test_missing_sar_tags_return_clean_error(
 
 
 MOCKED_DISPATCH_CASES = [
-    pytest.param("vqa", "What is visible?", "answer_question", "Salesforce/blip-vqa-base", 1, id="vqa"),
+    pytest.param("vqa", "What is visible?", "answer_question", "models/blip_vqa_rsvqa", 1, id="vqa"),
     pytest.param("captioning", "Describe this image", "caption_image", "Salesforce/blip-image-captioning-base", 1, id="captioning"),
     pytest.param("grounding", "Highlight the river", "ground_query", "openai/clip-vit-base-patch32 · zero-shot patch similarity", 1, id="grounding"),
     pytest.param("change_detection", "What changed between these images?", "compare_changes", "openai/clip-vit-base-patch32 · feature difference", 2, id="change-detection"),
@@ -244,6 +331,8 @@ def test_mocked_dispatch_returns_contract_trace_and_json_report(
     image_count: int,
 ) -> None:
     route = pin_route(monkeypatch, task)
+    if task == "vqa":
+        monkeypatch.setattr(backend_main, "get_active_blip_vqa_model_id", lambda: expected_model)
     tool_result = {
         "answer": f"Mock answer for {task}",
         "evidence_image": Image.new("RGB", (4, 4), (10, 20, 30)),

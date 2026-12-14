@@ -77,15 +77,29 @@ Do not edit another owner's files without coordination. Open small PRs into prot
 
 ## Model checkpoint placement
 
-The fusion checkpoint is stored outside Git. Copy it from the shared Drive:
+All trained weights are stored outside Git. From the `SatQuery_Shared_Artifacts/models/` folder on the shared Drive, place the files at these paths:
 
 ```text
-SatQuery_Shared_Artifacts/models/optical_sar_fusion.pt
-        ↓
 models/optical_sar_fusion.pt
+models/blip_vqa_rsvqa/config.json
+models/blip_vqa_rsvqa/model.safetensors
+models/blip_vqa_rsvqa/val_split.json
 ```
 
-Expected local path: `models/optical_sar_fusion.pt` (about 705 MB). It is ignored by `.gitignore` and must never be committed. The training curve and metrics are committed under `evaluation/`. If the checkpoint is missing, `run_optical_sar_fusion` / `/api/ask` returns a clear training/setup message with `confidence = 0.0` and no prediction.
+Extract `blip_vqa_rsvqa.zip` directly into `models/blip_vqa_rsvqa/` so the files above are not nested one folder deeper. `model_cache.py` selects this fine-tuned checkpoint for VQA when its config and model weights are present; otherwise it uses `Salesforce/blip-vqa-base`. BLIP-VQA and captioning models, plus CLIP, are cached in memory after first load.
+
+After syncing the Drive folder locally, install the checkpoints with:
+
+```bash
+mkdir -p models/blip_vqa_rsvqa
+unzip /path/to/SatQuery_Shared_Artifacts/models/blip_vqa_rsvqa.zip -d models/blip_vqa_rsvqa
+cp /path/to/SatQuery_Shared_Artifacts/models/optical_sar_fusion.pt models/optical_sar_fusion.pt
+test -f models/blip_vqa_rsvqa/model.safetensors
+test -f models/blip_vqa_rsvqa/config.json
+test -f models/blip_vqa_rsvqa/val_split.json
+```
+
+`optical_sar_fusion.pt` is about 705 MB. These artifacts must never be committed. Add `models/blip_vqa_rsvqa/` to `.git/info/exclude` for a local-only safeguard; the fusion checkpoint is already covered by `.gitignore`. The training curve, benchmark metrics, and split manifests are committed under `evaluation/`. If the fusion checkpoint is missing, `/api/ask` returns a clear setup message with `confidence = 0.0` and no prediction.
 
 ## Demo samples
 
@@ -113,13 +127,13 @@ Checkpoint: `models/optical_sar_fusion.pt` (local/Drive only) · 17 active class
 
 ### Other benchmarks
 
-| Benchmark | Split / model | Result | Status |
-| --- | --- | --- | --- |
-| RSVQA-LR | Image-held-out validation, n=391, `models/blip_vqa_rsvqa` | exact match `0.7391`, relaxed match `0.7494`, mean confidence `0.9271` | Evaluated; checkpoint and split manifest local/Drive only |
-| VRSBench | `xiang709/VRSBench`, 250 annotations | — | Pending — awaiting held-out run in `evaluation/` (PNG images not present locally) |
-| CDVQA | TEOChatlas/CDVQA, 39,686 annotations | — | Pending — awaiting held-out run in `evaluation/` (CDVQA images not present locally) |
+| Benchmark | Split / model | Evaluated samples | Result | Status |
+| --- | --- | ---: | --- | --- |
+| RSVQA-LR | Image-held-out validation, `models/blip_vqa_rsvqa` | 391 | exact match 73.91%, relaxed match 74.94% | Evaluated |
+| CDVQA | TEOChatlas evaluation, CLIP patch feature difference and zero-shot similarity | 200 QA pairs; 1,936 images verified | exact match 35.00% | Evaluated |
+| VRSBench | Validation, `Salesforce/blip-vqa-base`; 250 images | 1,016 QA pairs | exact match 41.63%, relaxed match 47.44% | Evaluated |
 
-Do not report new accuracy, F1, or benchmark claims until the corresponding run and artifacts are saved under `evaluation/`.
+RSVQA-LR accuracy is below the guide's separate 85% gate for Member 2's training PR. The report and split manifests for all four benchmarks are in `evaluation/`; do not treat the RSVQA result as meeting that gate.
 
 ## Repository map
 
