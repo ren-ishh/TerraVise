@@ -39,6 +39,7 @@ def _report_path(path: Path) -> str:
     except ValueError:
         return path.name
 
+from agent.tools.model_cache import load_clip_model
 from agent.tools.paired_image import DEFAULT_CLIP_MODEL_ID, OpticalSARFusion, run_optical_sar_fusion
 from preprocessing.image_io import _scale_band, normalize_sar_band
 from scripts.train_optical_sar import LMDBBigEarthNetDataset, _compute_multilabel_metrics, evaluate_model
@@ -376,6 +377,291 @@ def evaluate_rsvqa_lr(
     }
 
 
+def evaluate_vrsbench(
+    vrsbench_dir: Path,
+    limit: int = 0,
+    model_path: str = "Salesforce/blip-vqa-base",
+) -> dict[str, Any]:
+    """Evaluate BLIP-VQA on local VRSBench images and QA pairs."""
+    from transformers import AutoProcessor, BlipForQuestionAnswering
+
+    ann_path = vrsbench_dir / "vrsbench_250.json"
+    records = json.loads(ann_path.read_text(encoding="utf-8"))
+    missing_images = [
+        str(row["image"])
+        for row in records
+        if not (vrsbench_dir / str(row["image"])).is_file()
+    ]
+    if missing_images:
+        return {
+            "status": "blocked_missing_images",
+            "dataset": "xiang709/VRSBench",
+            "annotation_rows": len(records),
+            "missing_images_count": len(missing_images),
+            "reason": (
+                f"vrsbench_250.json is present locally, but {len(missing_images)}/{len(records)} "
+                "VRSBench PNG image files are missing. Run: python scripts/download_subsets.py --vrsbench-images"
+            ),
+        }
+
+    resolved_path = _resolve_rsvqa_model_source(model_path)
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    processor = AutoProcessor.from_pretrained(resolved_path)
+    model = BlipForQuestionAnswering.from_pretrained(resolved_path).to(device).eval()
+
+    qa_items: list[tuple[Path, str, str, str]] = []
+    for row in records:
+        img_path = vrsbench_dir / str(row["image"])
+        for qa in row.get("qa_pairs", []):
+            qa_items.append(
+                (
+                    img_path,
+                    str(qa["question"]),
+                    str(qa["answer"]),
+                    str(qa.get("type", "other")),
+                )
+            )
+
+    total_qa = len(qa_items)
+    n = total_qa if limit <= 0 else min(limit, total_qa)
+    exact = 0
+    relaxed = 0
+    confidences: list[float] = []
+    by_type: dict[str, list[int]] = {}
+    eval_images: set[Path] = set()
+
+    for idx in range(n):
+        img_path, question, gold_raw, qa_type = qa_items[idx]
+        eval_images.add(img_path)
+        with Image.open(img_path) as im:
+            rgb_image = im.convert("RGB")
+
+        encoded = processor(rgb_image, question, return_tensors="pt").to(device)
+        with torch.inference_mode():
+            generated = model.generate(
+                **encoded,
+                max_new_tokens=40,
+                do_sample=False,
+                return_dict_in_generate=True,
+                output_scores=True,
+            )
+        ans_text = processor.decode(generated.sequences[0], skip_special_tokens=True).strip()
+        conf = 0.0
+        if generated.scores:
+            token_ids = generated.sequences[0, -len(generated.scores):]
+            token_probs = [
+                score[0].float().softmax(dim=-1)[int(token_id)].item()
+                for score, token_id in zip(generated.scores, token_ids)
+            ]
+            if token_probs:
+                conf = float(np.clip(np.mean(token_probs), 0.0, 1.0))
+        confidences.append(conf)
+
+        pred = _normalize_text(ans_text)
+        gold = _normalize_text(gold_raw)
+        is_exact = int(pred == gold)
+        exact += is_exact
+        if gold and (gold in pred or pred in gold):
+            relaxed += 1
+        by_type.setdefault(qa_type, []).append(is_exact)
+
+        if (idx + 1) % 100 == 0 or (idx + 1) == n:
+            print(f"[VRSBench] {idx + 1}/{n} | exact_acc={exact / (idx + 1):.3f}", flush=True)
+
+    category_accuracy = {
+        k: {"count": len(v), "exact_match_accuracy": float(np.mean(v))}
+        for k, v in sorted(by_type.items())
+    }
+    return {
+        "status": "evaluated",
+        "dataset": "xiang709/VRSBench",
+        "split": "validation",
+        "model": model_path,
+        "images_verified": len(records),
+        "num_images_evaluated": len(eval_images),
+        "num_evaluated": n,
+        "exact_match_accuracy": exact / max(n, 1),
+        "relaxed_match_accuracy": relaxed / max(n, 1),
+        "mean_confidence": float(np.mean(confidences)) if confidences else None,
+        "category_breakdown": category_accuracy,
+    }
+
+
+def _resolve_cdvqa_image_path(cdvqa_root: Path, rel_path: str) -> Path:
+    normalized = rel_path.replace("\\", "/").lstrip("./")
+    prefix = "TEOChatlas/eval/"
+    if normalized.startswith(prefix):
+        return cdvqa_root / "eval" / "TEOChatlas_images" / normalized[len(prefix) :]
+    return cdvqa_root / "eval" / "TEOChatlas_images" / normalized
+
+
+def _parse_cdvqa_options(prompt: str) -> list[str]:
+    match = re.search(r"Choose from one of the following options:\s*([^\n]+)", prompt, flags=re.IGNORECASE)
+    if not match:
+        return []
+    raw_opts = match.group(1).strip().rstrip(".")
+    return [opt.strip() for opt in raw_opts.split(",") if opt.strip()]
+
+
+def _bucket_midpoint(option: str) -> float:
+    opt = option.strip()
+    if opt == "0":
+        return 0.0
+    m = re.match(r"(\d+)_to_(\d+)", opt)
+    if m:
+        return 0.5 * (float(m.group(1)) + float(m.group(2)))
+    if opt.isdigit():
+        return float(opt)
+    return 0.0
+
+
+def evaluate_cdvqa(
+    cdvqa_root: Path,
+    limit: int = 200,
+    grid_size: int = 8,
+) -> dict[str, Any]:
+    """Evaluate bi-temporal CLIP feature-difference change analysis on local CDVQA pairs."""
+    import torch.nn.functional as F
+
+    ann_path = cdvqa_root / "eval" / "CDVQA.json"
+    records = json.loads(ann_path.read_text(encoding="utf-8"))
+    ext_cdvqa_dir = cdvqa_root / "eval" / "TEOChatlas_images" / "External_images" / "CDVQA"
+    unique_paths = {
+        _resolve_cdvqa_image_path(cdvqa_root, str(rel))
+        for row in records
+        for rel in row.get("video", [])
+    }
+    present_count = sum(1 for p in unique_paths if p.is_file())
+    if not ext_cdvqa_dir.exists() or present_count < len(unique_paths):
+        return {
+            "status": "blocked_missing_images",
+            "dataset": "CDVQA (via TEOChatlas)",
+            "annotation_rows": len(records),
+            "unique_images_expected": len(unique_paths),
+            "unique_images_present": present_count,
+            "reason": (
+                "CDVQA.json references TEOChatlas/eval/External_images/CDVQA/*_1.png and *_2.png; "
+                f"found {present_count}/{len(unique_paths)} locally. "
+                "Run: python scripts/download_subsets.py --cdvqa-images"
+            ),
+        }
+
+    n = len(records) if limit <= 0 else min(limit, len(records))
+    processor, clip_model, device = load_clip_model()
+
+    def _encode_texts(texts: list[str]) -> np.ndarray:
+        txt_inputs = processor(text=texts, return_tensors="pt", padding=True).to(device)
+        with torch.inference_mode():
+            raw_txt = clip_model.get_text_features(**txt_inputs)
+            if not isinstance(raw_txt, torch.Tensor):
+                raw_txt = getattr(raw_txt, "text_embeds", getattr(raw_txt, "pooler_output", raw_txt))
+            return F.normalize(raw_txt.float(), dim=-1).cpu().numpy()
+
+    def _encode_patches(img: Image.Image) -> np.ndarray:
+        w, h = img.size
+        cw, ch = w / grid_size, h / grid_size
+        crops = [
+            img.crop((round(col * cw), round(row * ch), round((col + 1) * cw), round((row + 1) * ch)))
+            for row in range(grid_size)
+            for col in range(grid_size)
+        ]
+        img_inputs = processor(images=crops, return_tensors="pt").to(device)
+        with torch.inference_mode():
+            raw_img = clip_model.get_image_features(**img_inputs)
+            if not isinstance(raw_img, torch.Tensor):
+                raw_img = getattr(raw_img, "image_embeds", getattr(raw_img, "pooler_output", raw_img))
+            return F.normalize(raw_img.float(), dim=-1).cpu().numpy()
+
+    pair_cache: dict[tuple[str, str], tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = {}
+    text_cache: dict[str, np.ndarray] = {}
+
+    def _get_text_emb(label: str) -> np.ndarray:
+        cleaned = label.replace("_", " ").strip()
+        if cleaned not in text_cache:
+            text_cache[cleaned] = _encode_texts([f"satellite imagery showing {cleaned}"])[0]
+        return text_cache[cleaned]
+
+    exact = 0
+    by_type: dict[str, list[int]] = {"yes_no": [], "percentage": [], "land_cover_type": [], "other": []}
+
+    for idx in range(n):
+        row = records[idx]
+        pair_rels = row["video"]
+        path_a = _resolve_cdvqa_image_path(cdvqa_root, str(pair_rels[0]))
+        path_b = _resolve_cdvqa_image_path(cdvqa_root, str(pair_rels[1]))
+        cache_key = (str(path_a), str(path_b))
+        if cache_key not in pair_cache:
+            with Image.open(path_a) as im_a, Image.open(path_b) as im_b:
+                emb_a = _encode_patches(im_a.convert("RGB"))
+                emb_b = _encode_patches(im_b.convert("RGB"))
+            diff = np.linalg.norm(emb_a - emb_b, axis=-1)
+            thresh = float(diff.mean() + 0.5 * diff.std())
+            changed_mask = diff > thresh
+            pair_cache[cache_key] = (emb_a, emb_b, diff, changed_mask)
+
+        emb_a, emb_b, diff, changed_mask = pair_cache[cache_key]
+        prompt = str(row["conversations"][0]["value"])
+        gold_raw = str(row["conversations"][1]["value"]).strip()
+        gold = _normalize_text(gold_raw)
+        options = _parse_cdvqa_options(prompt)
+        prompt_lower = prompt.lower()
+
+        if "answer with yes or no" in prompt_lower:
+            q_cat = "yes_no"
+            # Check if a specific class is queried (e.g. "areas of trees", "regions of buildings")
+            m_cls = re.search(r"(?:areas|regions)\s+of\s+([a-z0-9_\-\s]+?)\s+change", prompt_lower)
+            if m_cls:
+                cls_emb = _get_text_emb(m_cls.group(1))
+                cls_sim = np.maximum(emb_a @ cls_emb, emb_b @ cls_emb)
+                top_mask = cls_sim >= np.percentile(cls_sim, 75)
+                has_change = bool((diff[top_mask] > float(diff.mean() + 0.5 * diff.std())).any())
+            else:
+                has_change = bool(changed_mask.any())
+            pred_raw = "yes" if has_change else "no"
+        elif options and any(opt == "0" or "_to_" in opt for opt in options):
+            q_cat = "percentage"
+            pct_changed = 100.0 * float(changed_mask.mean())
+            target_pct = (100.0 - pct_changed) if ("unchanged" in prompt_lower or "non-change" in prompt_lower) else pct_changed
+            pred_raw = min(options, key=lambda opt: abs(_bucket_midpoint(opt) - target_pct))
+        elif options:
+            q_cat = "land_cover_type"
+            weights = diff / max(float(diff.sum()), 1e-6)
+            scores: list[tuple[float, str]] = []
+            for opt in options:
+                opt_emb = _get_text_emb(opt)
+                sim = np.maximum(emb_a @ opt_emb, emb_b @ opt_emb)
+                scores.append((float((sim * weights).sum()), opt))
+            pick_min = "smallest" in prompt_lower or "least" in prompt_lower
+            pred_raw = (min if pick_min else max)(scores, key=lambda pair: pair[0])[1]
+        else:
+            q_cat = "other"
+            pred_raw = "yes" if changed_mask.any() else "no"
+
+        is_exact = int(_normalize_text(pred_raw) == gold)
+        exact += is_exact
+        by_type[q_cat].append(is_exact)
+
+        if (idx + 1) % 50 == 0 or (idx + 1) == n:
+            print(f"[CDVQA] {idx + 1}/{n} | exact_acc={exact / (idx + 1):.3f}", flush=True)
+
+    category_accuracy = {
+        k: {"count": len(v), "exact_match_accuracy": float(np.mean(v))}
+        for k, v in by_type.items()
+        if v
+    }
+    return {
+        "status": "evaluated",
+        "dataset": "CDVQA (via TEOChatlas)",
+        "split": "eval",
+        "method": "openai/clip-vit-base-patch32 · patch feature difference & zero-shot class similarity",
+        "unique_images_verified": present_count,
+        "unique_pairs_evaluated": len(pair_cache),
+        "num_evaluated": n,
+        "exact_match_accuracy": exact / max(n, 1),
+        "category_breakdown": category_accuracy,
+    }
+
+
 def inspect_dataset_manifests(repo_root: Path = REPO_ROOT) -> dict[str, Any]:
     """Inspect all 4 datasets on disk and build accurate split manifests."""
     import pandas as pd
@@ -406,11 +692,13 @@ def inspect_dataset_manifests(repo_root: Path = REPO_ROOT) -> dict[str, Any]:
     cd_data = json.loads(cdvqa_json.read_text(encoding="utf-8"))
     ext_cdvqa_dir = repo_root / "datasets" / "cdvqa" / "eval" / "TEOChatlas_images" / "External_images" / "CDVQA"
     teo_dir = repo_root / "datasets" / "cdvqa" / "eval" / "TEOChatlas_images"
+    cdvqa_images = list(ext_cdvqa_dir.glob("*.png")) if ext_cdvqa_dir.exists() else []
     manifests["cdvqa"] = {
         "local_path": "datasets/cdvqa/",
         "annotations_file": "datasets/cdvqa/eval/CDVQA.json",
         "annotation_rows": int(len(cd_data)),
-        "external_cdvqa_images_present": ext_cdvqa_dir.exists(),
+        "external_cdvqa_images_present": len(cdvqa_images) > 0,
+        "local_image_count": len(cdvqa_images),
         "available_teochatlas_subsets": sorted(p.name for p in teo_dir.iterdir() if p.is_dir()) if teo_dir.exists() else [],
     }
 
@@ -442,6 +730,14 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         "--rsvqa-heldout-only",
         action="store_true",
         help="Filter RSVQA-LR evaluation strictly to val_split.json inside --rsvqa-model-path.",
+    )
+    parser.add_argument("--cdvqa-limit", type=int, default=200, help="Max CDVQA samples to evaluate (0 = all).")
+    parser.add_argument("--vrsbench-limit", type=int, default=0, help="Max VRSBench QA pairs to evaluate (0 = all).")
+    parser.add_argument(
+        "--vrsbench-model-path",
+        type=str,
+        default="Salesforce/blip-vqa-base",
+        help="HF model ID or local checkpoint directory for VRSBench evaluation.",
     )
     parser.add_argument("--skip-export-samples", action="store_true")
     return parser.parse_args(argv)
@@ -486,22 +782,16 @@ def main(argv: Sequence[str] | None = None) -> None:
             "reason": "Salesforce/blip-vqa-base weights are not cached locally; run with --eval-rsvqa when online.",
         }
 
-    cdvqa_result = {
-        "status": "blocked_missing_images",
-        "dataset": "CDVQA (via TEOChatlas)",
-        "annotation_rows": manifests["cdvqa"]["annotation_rows"],
-        "reason": (
-            "CDVQA.json references TEOChatlas/eval/External_images/CDVQA/*_1.png and *_2.png, "
-            "which are not present in datasets/cdvqa/eval/TEOChatlas_images/ (only fMoW, QFabric, S2Looking, xBD are extracted)."
-        ),
-    }
+    cdvqa_result = evaluate_cdvqa(
+        REPO_ROOT / "datasets" / "cdvqa",
+        limit=args.cdvqa_limit,
+    )
 
-    vrsbench_result = {
-        "status": "blocked_missing_images",
-        "dataset": "xiang709/VRSBench",
-        "annotation_rows": manifests["vrsbench"]["annotation_rows"],
-        "reason": "vrsbench_250.json is present locally, but the corresponding VRSBench PNG image files were not downloaded.",
-    }
+    vrsbench_result = evaluate_vrsbench(
+        REPO_ROOT / "datasets" / "vrsbench",
+        limit=args.vrsbench_limit,
+        model_path=args.vrsbench_model_path,
+    )
 
     # Verify demo inference on samples/optical_sar_pair/ with real checkpoint
     demo_fusion_checks: list[dict[str, Any]] = []
@@ -535,6 +825,7 @@ def main(argv: Sequence[str] | None = None) -> None:
                 f"python scripts/evaluate_benchmarks.py --bigearthnet-max-test {args.bigearthnet_max_test} "
                 f"--eval-rsvqa --rsvqa-limit {args.rsvqa_limit} --rsvqa-model-path {args.rsvqa_model_path}"
                 + (" --rsvqa-heldout-only" if args.rsvqa_heldout_only else "")
+                + f" --cdvqa-limit {args.cdvqa_limit} --vrsbench-limit {args.vrsbench_limit}"
             ),
         },
         "benchmarks": {
