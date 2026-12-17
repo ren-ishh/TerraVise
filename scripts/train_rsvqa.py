@@ -1,9 +1,9 @@
-"""Fine-tune Salesforce/blip-vqa-base on RSVQA-LR-2k within 6GB VRAM (e.g., RTX 3050).
+"""Fine-tune Salesforce/blip-vqa-base on the RSVQA-LR-2k or full RSVQA-LR release.
 
 Features:
-  - Loads local datasets/rsvqa_lr/ first, falling back to Hugging Face (dmarsili/RSVQA-LR-2k)
-  - Splits by unique image hash (80/20 by default) and saves held-out val_split.json
-  - Freezes vision_model by default or unfreezes last N vision encoder blocks with differential LRs
+  - Defaults to local/Hugging Face RSVQA-LR-2k; --dataset-source full uses the authors' full release
+  - Keeps image groups disjoint and saves a held-out val_split.json beside the checkpoint
+  - Unfreezes the last 4 vision encoder blocks by default with a separate vision learning rate
   - Applies satellite-safe geometric augmentations (flips + 90-degree rotations) on train split only
   - Trains with AdamW, warmup + cosine LR scheduler, gradient checkpointing, FP16 AMP, and grad clipping
   - Runs batched beam-search validation (num_beams=3) with per-category accuracy breakdown
@@ -18,6 +18,7 @@ import math
 from pathlib import Path
 import random
 import re
+import shutil
 import sys
 from typing import Any, Callable, Sequence
 
@@ -173,6 +174,160 @@ def _load_rsvqa_splits(
         "val_fraction": val_fraction,
     }
     return train_ds, val_ds, meta, desc
+
+
+def _read_official_rsvqa_rows(dataset_dir: Path, split: str) -> tuple[list[dict[str, Any]], set[str]]:
+    """Read one train/validation split from the authors' official RSVQA-LR release."""
+    if split not in {"train", "val"}:
+        raise ValueError(f"Unsupported official RSVQA-LR split: {split!r}.")
+    dataset_dir = dataset_dir.resolve()
+
+    images_dir = dataset_dir / "Images_LR"
+    file_names = {
+        kind: dataset_dir / f"LR_split_{split}_{kind}.json"
+        for kind in ("images", "questions", "answers")
+    }
+    missing = [str(path) for path in [*file_names.values(), images_dir] if not path.exists()]
+    if missing:
+        raise FileNotFoundError(
+            "The full RSVQA-LR release is incomplete. Expected Images_LR/ and the split image, "
+            f"question, and answer JSON files. Missing: {', '.join(missing)}"
+        )
+
+    with file_names["images"].open(encoding="utf-8") as stream:
+        image_records = json.load(stream).get("images", [])
+    with file_names["questions"].open(encoding="utf-8") as stream:
+        question_records = json.load(stream).get("questions", [])
+    with file_names["answers"].open(encoding="utf-8") as stream:
+        answer_records = json.load(stream).get("answers", [])
+
+    questions_by_id = {int(row["id"]): row for row in question_records}
+    answers_by_id = {int(row["id"]): row for row in answer_records}
+    rows: list[dict[str, Any]] = []
+    image_hashes: set[str] = set()
+    image_rows_seen: set[int] = set()
+
+    for image_record in image_records:
+        if not image_record.get("active", False):
+            continue
+        image_id = int(image_record["id"])
+        if image_id in image_rows_seen:
+            raise ValueError(f"Duplicate image id {image_id} in the official {split} split.")
+        image_rows_seen.add(image_id)
+        image_path = images_dir / f"{image_id}.tif"
+        if not image_path.is_file():
+            raise FileNotFoundError(f"Missing full RSVQA-LR image for id {image_id}: {image_path}")
+
+        digest = hashlib.sha1(image_path.read_bytes()).hexdigest()
+        image_key = f"sha1:{digest}"
+        image_hashes.add(image_key)
+        for question_id in image_record.get("questions_ids", []):
+            question = questions_by_id.get(int(question_id))
+            if question is None or not question.get("active", False):
+                continue
+            question_image_id = question.get("img_id")
+            if question_image_id is not None and int(question_image_id) != image_id:
+                raise ValueError(
+                    f"Question {question_id} references image {question_image_id}, "
+                    f"but the image record references {image_id}."
+                )
+
+            answer_ids = question.get("answers_ids", [])
+            answer = next(
+                (
+                    answers_by_id.get(int(answer_id))
+                    for answer_id in answer_ids
+                    if answers_by_id.get(int(answer_id), {}).get("active", False)
+                ),
+                None,
+            )
+            if answer is None:
+                continue
+            rows.append(
+                {
+                    "image": str(image_path),
+                    "img_id": image_key,
+                    "question": str(question["question"]).strip(),
+                    "answer": str(answer["answer"]).strip(),
+                    "question_type": str(question.get("type", "other")),
+                }
+            )
+
+    if not rows:
+        raise ValueError(f"The official RSVQA-LR {split} split contains no active answerable questions.")
+    return rows, image_hashes
+
+
+def _load_full_rsvqa_splits(
+    dataset_dir: Path,
+) -> tuple[Any, Any, dict[str, Any], str]:
+    """Load official train/validation rows and require disjoint raw image hashes."""
+    from datasets import Dataset as HFDataset, Image as HFImage
+
+    train_rows, train_hashes = _read_official_rsvqa_rows(dataset_dir, "train")
+    val_rows, val_hashes = _read_official_rsvqa_rows(dataset_dir, "val")
+    overlap = train_hashes & val_hashes
+    if overlap:
+        raise ValueError(
+            f"Official RSVQA-LR train and validation splits share {len(overlap)} image hashes; "
+            "refusing to train with image leakage."
+        )
+
+    train_ds = HFDataset.from_list(train_rows).cast_column("image", HFImage())
+    val_ds = HFDataset.from_list(val_rows).cast_column("image", HFImage())
+    source_desc = f"official RSVQA-LR full release at {_report_path(dataset_dir)}"
+    meta = {
+        "data_source": source_desc,
+        "split_mode": "official_train_validation_image_hash_disjoint",
+        "dataset_split": "validation",
+        "total_rows": len(train_ds) + len(val_ds),
+        "train_count": len(train_ds),
+        "val_count": len(val_ds),
+        "val_indices": list(range(len(val_ds))),
+        "train_image_hashes": sorted(train_hashes),
+        "val_image_hashes": sorted(val_hashes),
+        "seed": None,
+        "val_fraction": None,
+        "official_test_split_used": False,
+    }
+    return train_ds, val_ds, meta, source_desc
+
+
+def _save_full_evaluation_dataset(
+    dataset_dir: Path,
+    train_ds: Any,
+    val_ds: Any,
+    *,
+    overwrite: bool,
+) -> None:
+    """Save the normalized full splits where evaluate_benchmarks.py expects RSVQA data."""
+    from datasets import DatasetDict
+
+    destination = dataset_dir.resolve()
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    backup = destination.with_name(f"{destination.name}.2k-backup")
+    staging = destination.with_name(f".{destination.name}.full-staging")
+    if staging.exists():
+        raise FileExistsError(f"Remove the incomplete staging dataset before retrying: {staging}")
+    if destination.exists() and not overwrite:
+        raise FileExistsError(
+            f"{destination} already exists. It may contain the 2k dataset. Move it aside or pass "
+            "--overwrite-dataset-dir to preserve it as a .2k-backup before exporting the full data."
+        )
+    if destination.exists() and backup.exists():
+        raise FileExistsError(
+            f"Cannot overwrite {destination}: the preservation path already exists: {backup}"
+        )
+
+    DatasetDict({"train": train_ds, "validation": val_ds}).save_to_disk(str(staging))
+    if destination.exists():
+        destination.rename(backup)
+    try:
+        staging.rename(destination)
+    except Exception:
+        if backup.exists() and not destination.exists():
+            backup.rename(destination)
+        raise
 
 
 def _augment_satellite_image(image: Image.Image) -> Image.Image:
@@ -408,8 +563,30 @@ def _format_category_summary(category_breakdown: dict[str, dict[str, Any]]) -> s
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Fine-tune BLIP-VQA on RSVQA-LR-2k within 6GB VRAM.")
-    parser.add_argument("--dataset-dir", type=Path, default=REPO_ROOT / "datasets" / "rsvqa_lr")
+    parser = argparse.ArgumentParser(description="Fine-tune BLIP-VQA on RSVQA-LR-2k or the full RSVQA-LR release.")
+    parser.add_argument(
+        "--dataset-source",
+        choices=("2k", "full"),
+        default="2k",
+        help="Use the 2k Hugging Face subset by default, or the official full train/validation release.",
+    )
+    parser.add_argument(
+        "--dataset-dir",
+        type=Path,
+        default=REPO_ROOT / "datasets" / "rsvqa_lr",
+        help="The existing 2k dataset path; in full mode this is also the normalized evaluation dataset path.",
+    )
+    parser.add_argument(
+        "--full-dataset-dir",
+        type=Path,
+        default=REPO_ROOT / "datasets" / "rsvqa_lr_full",
+        help="Extracted official release containing Images_LR/ and LR_split_train/val JSON files.",
+    )
+    parser.add_argument(
+        "--overwrite-dataset-dir",
+        action="store_true",
+        help="In full mode, preserve an existing evaluation dataset as a .2k-backup before exporting full splits.",
+    )
     parser.add_argument("--hf-dataset", type=str, default="dmarsili/RSVQA-LR-2k")
     parser.add_argument("--model-name", type=str, default="Salesforce/blip-vqa-base")
     parser.add_argument("--output-dir", type=Path, default=REPO_ROOT / "models" / "blip_vqa_rsvqa")
@@ -424,7 +601,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--weight-decay", type=float, default=0.05)
     parser.add_argument("--warmup-ratio", type=float, default=0.1)
     parser.add_argument("--grad-clip-norm", type=float, default=1.0)
-    parser.add_argument("--unfreeze-vision-layers", type=int, default=0)
+    parser.add_argument("--unfreeze-vision-layers", type=int, default=4)
     parser.add_argument("--num-beams", type=int, default=3)
     parser.add_argument("--max-question-length", type=int, default=48)
     parser.add_argument("--max-answer-length", type=int, default=16)
@@ -454,12 +631,33 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
         + f" | fp16={use_fp16}"
     )
 
-    train_split, val_split, split_meta, data_desc = _load_rsvqa_splits(
-        args.dataset_dir,
-        args.hf_dataset,
-        val_fraction=args.val_fraction,
-        seed=args.seed,
-    )
+    if args.dataset_source == "full":
+        raw_full_path = args.full_dataset_dir.resolve()
+        evaluation_path = args.dataset_dir.resolve()
+        paths_overlap = (
+            raw_full_path == evaluation_path
+            or raw_full_path.is_relative_to(evaluation_path)
+            or evaluation_path.is_relative_to(raw_full_path)
+        )
+        if paths_overlap:
+            raise ValueError(
+                "--full-dataset-dir and --dataset-dir must be separate, non-overlapping paths so the "
+                "raw release stays available after exporting the evaluation dataset."
+            )
+        train_split, val_split, split_meta, data_desc = _load_full_rsvqa_splits(args.full_dataset_dir)
+        _save_full_evaluation_dataset(
+            args.dataset_dir,
+            train_split,
+            val_split,
+            overwrite=args.overwrite_dataset_dir,
+        )
+    else:
+        train_split, val_split, split_meta, data_desc = _load_rsvqa_splits(
+            args.dataset_dir,
+            args.hf_dataset,
+            val_fraction=args.val_fraction,
+            seed=args.seed,
+        )
     print(f"Loaded RSVQA-LR from {data_desc}: train={len(train_split)}, val={len(val_split)}")
 
     args.output_dir.mkdir(parents=True, exist_ok=True)
@@ -490,6 +688,10 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
         print("Enabled gradient checkpointing.")
 
     model = model.to(device)
+    gpu_count = torch.cuda.device_count() if device == "cuda" else 0
+    training_model = torch.nn.DataParallel(model) if gpu_count > 1 else model
+    if gpu_count > 1:
+        print(f"Training across {gpu_count} CUDA devices with DataParallel.")
 
     collate_fn = _make_collate_fn(
         processor,
@@ -567,7 +769,7 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
             labels = batch["labels"].to(device, non_blocking=True)
 
             with torch.cuda.amp.autocast(enabled=use_fp16):
-                outputs = model(
+                outputs = training_model(
                     pixel_values=pixel_values,
                     input_ids=input_ids,
                     attention_mask=attention_mask,
@@ -575,12 +777,12 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
                     decoder_attention_mask=decoder_attention_mask,
                     labels=labels,
                 )
-                loss = outputs.loss / grad_accum
+                loss = outputs.loss.mean() / grad_accum
 
             scaler.scale(loss).backward()
 
             bs = int(input_ids.shape[0])
-            running_loss += float(outputs.loss.item()) * bs
+            running_loss += float(outputs.loss.mean().item()) * bs
             seen += bs
 
             if step_idx % grad_accum == 0 or step_idx == len(train_loader):
@@ -621,6 +823,7 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
             f"val_exact={val_metrics['exact_match_accuracy']:.4f} | "
             f"val_relaxed={val_metrics['relaxed_match_accuracy']:.4f}"
         )
+        print(f"  Categories: {_format_category_summary(val_metrics['category_breakdown'])}")
 
         if val_metrics["exact_match_accuracy"] >= best_exact:
             best_exact = val_metrics["exact_match_accuracy"]
@@ -628,7 +831,6 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
             model.save_pretrained(args.output_dir)
             processor.save_pretrained(args.output_dir)
             print(f"  -> Saved new best checkpoint to {args.output_dir} (val_exact={best_exact:.4f})")
-            print(f"  -> Best per-category accuracy: {_format_category_summary(val_metrics['category_breakdown'])}")
 
     summary = {
         "model_name": args.model_name,
@@ -636,10 +838,12 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
         "val_split_path": _report_path(val_split_path),
         "validation_split": split_meta,
         "data_source": data_desc,
+        "dataset_source": args.dataset_source,
         "train_samples": len(train_split),
         "val_samples": len(val_split),
         "training_config": {
             "device": device,
+            "gpu_count": gpu_count,
             "fp16": use_fp16,
             "gradient_checkpointing": grad_ckpt_enabled,
             "epochs": args.epochs,
