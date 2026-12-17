@@ -6,7 +6,7 @@ import json
 from io import BytesIO
 from pathlib import Path
 import sys
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 from typing import Any
 from unittest.mock import Mock
 
@@ -20,6 +20,10 @@ from backend import main as backend_main
 
 
 def _install_mock_blip_loaders(monkeypatch: pytest.MonkeyPatch, calls: list[tuple[str, str, dict[str, Any]]]) -> None:
+    fake_torch = ModuleType("torch")
+    fake_torch.cuda = SimpleNamespace(is_available=lambda: False)  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)
+
     class FakeModel:
         def to(self, _device: str) -> "FakeModel":
             return self

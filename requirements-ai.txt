@@ -2,6 +2,7 @@
 torch>=2.4
 torchvision>=0.19
 transformers>=4.45,<5
+datasets>=3.0,<5
 peft>=0.13,<1
 sentence-transformers>=3.2,<6
 scikit-learn>=1.5,<2

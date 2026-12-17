@@ -101,6 +101,43 @@ test -f models/blip_vqa_rsvqa/val_split.json
 
 `optical_sar_fusion.pt` is about 705 MB. These artifacts must never be committed. Add `models/blip_vqa_rsvqa/` to `.git/info/exclude` for a local-only safeguard; the fusion checkpoint is already covered by `.gitignore`. The training curve, benchmark metrics, and split manifests are committed under `evaluation/`. If the fusion checkpoint is missing, `/api/ask` returns a clear setup message with `confidence = 0.0` and no prediction.
 
+## Full RSVQA-LR training
+
+The default training source remains the 2k Hugging Face subset. To train on the authors' full release, download the `Images_LR.zip` archive and the train/validation JSON files from [Zenodo record 6344334](https://zenodo.org/records/6344334) into `datasets/rsvqa_lr_full/`:
+
+```bash
+mkdir -p datasets/rsvqa_lr_full
+curl -fL 'https://zenodo.org/api/records/6344334/files/Images_LR.zip/content' -o /tmp/Images_LR.zip
+unzip -q /tmp/Images_LR.zip -d datasets/rsvqa_lr_full
+
+for name in \
+  LR_split_train_images.json LR_split_train_questions.json LR_split_train_answers.json \
+  LR_split_val_images.json LR_split_val_questions.json LR_split_val_answers.json; do
+  curl -fL "https://zenodo.org/api/records/6344334/files/${name}/content" \
+    -o "datasets/rsvqa_lr_full/${name}"
+done
+```
+
+Then run the full-data training on a Kaggle GPU T4 x2 runtime. The loader checks that the release is complete and that train and validation image hashes are disjoint. It uses both visible GPUs when available and writes a normalized `DatasetDict` to `datasets/rsvqa_lr`, which is the path used by the held-out benchmark command below. If that path already contains the 2k subset, pass `--overwrite-dataset-dir`; the script keeps it as `datasets/rsvqa_lr.2k-backup` before exporting full data.
+
+```bash
+python scripts/train_rsvqa.py \
+  --dataset-source full \
+  --full-dataset-dir datasets/rsvqa_lr_full \
+  --dataset-dir datasets/rsvqa_lr \
+  --overwrite-dataset-dir \
+  --epochs 8 --batch-size 8 --eval-batch-size 16 --grad-accum 2 \
+  --lr 3e-5 --vision-lr 1e-5 --unfreeze-vision-layers 4 \
+  --require-gpu --gradient-checkpointing
+
+python scripts/evaluate_benchmarks.py \
+  --eval-rsvqa --rsvqa-limit 0 \
+  --rsvqa-model-path models/blip_vqa_rsvqa \
+  --rsvqa-heldout-only --skip-export-samples
+```
+
+The current 2k run remains at 73.91% strict held-out exact match and 23.08% numeric accuracy. The full-data target is still pending until a real run exceeds 85% overall and 60% numeric accuracy. Save its actual logs in `evaluation/rsvqa_training_metrics.json`; keep the checkpoint and full dataset out of Git.
+
 ## Demo samples
 
 | Folder | Purpose | Status |
