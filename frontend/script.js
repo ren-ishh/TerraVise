@@ -55,10 +55,12 @@ function sanitizeHistoryItem(item) {
     query: item.query,
     task: typeof item.task === "string" ? item.task : "analysis",
     success: Boolean(item.success),
-    confidence: typeof item.confidence === "number" ? item.confidence : null,
+    confidence: Number.isFinite(item.confidence) ? item.confidence : null,
     modelUsed: typeof item.modelUsed === "string" ? item.modelUsed : undefined,
-    latencyMs: typeof item.latencyMs === "number" ? item.latencyMs : null,
-    createdAt: typeof item.createdAt === "string" ? item.createdAt : new Date().toISOString(),
+    latencyMs: Number.isFinite(item.latencyMs) ? item.latencyMs : null,
+    createdAt: typeof item.createdAt === "string" && !Number.isNaN(Date.parse(item.createdAt))
+      ? item.createdAt
+      : new Date().toISOString(),
   };
 }
 
@@ -77,6 +79,8 @@ const appState = {
       : {}),
   },
   backendOnline: null,
+  currentView: "chat",
+  healthCheckInFlight: null,
   toastTimer: null,
   inputRevision: 0,
   requestInFlight: false,
@@ -245,7 +249,14 @@ function updateBackendStatus(online, detail = "") {
   if (workspaceStatus) workspaceStatus.textContent = online ? "Available" : "Unavailable";
 }
 
-async function checkBackendHealth({ quiet = false } = {}) {
+function checkBackendHealth(options = {}) {
+  if (appState.healthCheckInFlight) return appState.healthCheckInFlight;
+  appState.healthCheckInFlight = runHealthCheck(options)
+    .finally(() => { appState.healthCheckInFlight = null; });
+  return appState.healthCheckInFlight;
+}
+
+async function runHealthCheck({ quiet = false } = {}) {
   const statusText = document.getElementById("system-status-text");
   const statusPill = document.querySelector(".status-pill");
   if (statusText) statusText.textContent = "CHECKING SERVICE";
@@ -305,9 +316,10 @@ function updateWorkspaceSummary() {
 function showToast(message, kind = "info") {
   const toast = document.getElementById("app-toast");
   if (!toast) return;
-  toast.textContent = message;
   toast.dataset.kind = kind;
   toast.hidden = false;
+  toast.textContent = "";
+  window.setTimeout(() => { toast.textContent = message; }, 30);
   window.clearTimeout(appState.toastTimer);
   appState.toastTimer = window.setTimeout(() => {
     toast.hidden = true;
@@ -333,10 +345,12 @@ function renderNotifications() {
   }
   appState.notifications.forEach((item) => {
     const row = createElement("li", `notification-item is-${item.kind}`);
-    row.append(createElement("span", "notification-mark", item.kind === "error" ? "!" : "•"));
+    row.append(createElement("span", "notification-mark", item.kind === "success" || item.kind === "info" ? "•" : "!"));
     const copy = createElement("div", "notification-copy");
     copy.append(createElement("p", "", item.message));
-    copy.append(createElement("time", "", new Date(item.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })));
+    const time = createElement("time", "", new Date(item.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
+    time.dateTime = item.createdAt;
+    copy.append(time);
     row.append(copy);
     list.append(row);
   });
@@ -373,7 +387,10 @@ function wirePopovers() {
     if (!event.target.closest(".popover-anchor")) closePopovers();
   });
   document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape") closePopovers();
+    if (event.key !== "Escape") return;
+    const openButton = pairs.find(([button]) => button?.getAttribute("aria-expanded") === "true")?.[0];
+    closePopovers();
+    openButton?.focus();
   });
   document.querySelectorAll("[data-open-view]").forEach((button) => {
     button.addEventListener("click", () => {
@@ -396,7 +413,7 @@ function buildReportDownload() {
   document.body.append(link);
   link.click();
   link.remove();
-  window.setTimeout(() => URL.revokeObjectURL(url), 0);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   recordNotification("Downloaded satquery_report.json.", "success");
   showToast("Report downloaded.", "success");
 }
@@ -530,11 +547,20 @@ function wireAskForm() {
   // Reflect the ordered selection immediately (visible status area under the
   // search bar, not only inside the closed drawer) and reject >2 files
   // instead of silently analysing the first two.
+  const SUPPORTED_EXTENSIONS = [".tif", ".tiff", ".png", ".jpg", ".jpeg"];
+
+  function unsupportedFiles(files) {
+    return files.filter((file) => !SUPPORTED_EXTENSIONS.some(
+      (extension) => file.name.toLowerCase().endsWith(extension),
+    ));
+  }
+
   function updateImageCompatibility() {
     const files = selectedFiles();
     const count = files.length;
     const modalities = selectedModalities();
     const tooMany = count > MAX_IMAGES;
+    const unsupported = unsupportedFiles(files);
 
     if (fileSummary) {
       fileSummary.textContent = count === 0
@@ -553,7 +579,7 @@ function wireAskForm() {
       selectedFilesList.hidden = count === 0;
     }
 
-    if (modalityControls) modalityControls.hidden = count === 0 || tooMany;
+    if (modalityControls) modalityControls.hidden = count === 0 || tooMany || unsupported.length > 0;
     if (modalityBField) modalityBField.hidden = count < 2;
     if (modalityALabel) {
       modalityALabel.textContent = files[0] ? `Image 1 modality (${files[0].name})` : "Image 1 modality";
@@ -562,12 +588,15 @@ function wireAskForm() {
       modalityBLabel.textContent = files[1] ? `Image 2 modality (${files[1].name})` : "Image 2 modality";
     }
     [modalityA, modalityB].forEach((select) => {
-      if (select) select.disabled = tooMany;
+      if (select) select.disabled = tooMany || unsupported.length > 0;
     });
 
     if (!compatibilityStatus) return;
-    compatibilityStatus.classList.toggle("is-error", tooMany);
-    if (count === 0) {
+    compatibilityStatus.classList.toggle("is-error", tooMany || unsupported.length > 0);
+    if (unsupported.length > 0) {
+      compatibilityStatus.textContent = `Unsupported file type: ${unsupported.map((file) => file.name).join(", ")}. `
+        + "Choose .tif, .tiff, .png, .jpg, or .jpeg images. Nothing will be submitted until then.";
+    } else if (count === 0) {
       compatibilityStatus.textContent = "Select an image to see compatible analyses.";
     } else if (tooMany) {
       compatibilityStatus.textContent = `Too many images: ${count} selected, but at most ${MAX_IMAGES} can be analysed. `
@@ -595,6 +624,9 @@ function wireAskForm() {
     if (selectedFiles().length > MAX_IMAGES) {
       showToast(`Select at most ${MAX_IMAGES} images. The extra file(s) were not accepted for analysis.`, "error");
       recordNotification("Too many images selected; analysis blocked until at most two are chosen.", "error");
+    } else if (unsupportedFiles(selectedFiles()).length > 0) {
+      showToast("Unsupported file type. Choose .tif, .tiff, .png, .jpg, or .jpeg images.", "error");
+      recordNotification("Unsupported image type selected; analysis blocked.", "error");
     }
   });
   [modalityA, modalityB].forEach((select) => select?.addEventListener("change", onInputsChanged));
@@ -607,6 +639,12 @@ function wireAskForm() {
   answerClose?.addEventListener("click", () => {
     answerBox.hidden = true;
     input.focus();
+  });
+  answerBox?.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      answerBox.hidden = true;
+      input.focus();
+    }
   });
   reportDownload?.addEventListener("click", buildReportDownload);
 
@@ -648,13 +686,21 @@ function wireAskForm() {
       (attachButton || input).focus();
       return;
     }
+    if (unsupportedFiles(submittedFiles).length > 0) {
+      updateImageCompatibility();
+      announce("Unsupported file type selected. Choose .tif, .tiff, .png, .jpg, or .jpeg images before submitting.");
+      showToast("Unsupported file type. Choose .tif, .tiff, .png, .jpg, or .jpeg images.", "error");
+      (attachButton || input).focus();
+      return;
+    }
 
     invalidateReport();
     showAnswer(submittedQuery, "Analyzing image…", "Analysis in progress");
     announce("Analysis started.");
     const submitButton = form.querySelector("button[type='submit']");
-    submitButton.disabled = true;
+    if (submitButton) submitButton.disabled = true;
     form.setAttribute("aria-busy", "true");
+    answerBox?.setAttribute("aria-busy", "true");
     appState.requestInFlight = true;
 
     try {
@@ -705,7 +751,7 @@ function wireAskForm() {
           + (names ? ` from ${names}` : "")
           + `, answering: ${submittedQuery}`;
         evidenceEmpty.hidden = true;
-        evidenceImage.hidden = false;
+        evidenceImage.hidden = true; // load handler reveals it
         evidenceImage.src = data.evidence_image;
       } else {
         evidenceImage.hidden = true;
@@ -791,8 +837,9 @@ function wireAskForm() {
       focusAnswerPanel();
     } finally {
       appState.requestInFlight = false;
-      submitButton.disabled = false;
+      if (submitButton) submitButton.disabled = false;
       form.removeAttribute("aria-busy");
+      answerBox?.removeAttribute("aria-busy");
     }
   });
 
@@ -828,7 +875,7 @@ function renderPromptList(parent, prompts) {
 
 function appendViewSection(parent, title, copy) {
   const section = createElement("section", "workspace-section");
-  section.append(createElement("h2", "", title));
+  section.append(createElement("h3", "", title));
   if (copy) appendParagraph(section, copy);
   parent.append(section);
   return section;
@@ -983,13 +1030,11 @@ function renderSettings(parent) {
   modalitySelect.addEventListener("change", () => {
     appState.preferences.defaultModality = modalitySelect.value;
     savePreferences();
-    ["modality-a", "modality-b"].forEach((id) => {
-      const select = document.getElementById(id);
-      if (select && select.value !== modalitySelect.value) {
-        select.value = modalitySelect.value;
-        select.dispatchEvent(new Event("change", { bubbles: true }));
-      }
-    });
+    const primarySelect = document.getElementById("modality-a");
+    if (primarySelect && primarySelect.value !== modalitySelect.value) {
+      primarySelect.value = modalitySelect.value;
+      primarySelect.dispatchEvent(new Event("change", { bubbles: true }));
+    }
     showToast(`Default modality set to ${modalitySelect.value}.`, "success");
   });
 }
@@ -1038,8 +1083,13 @@ function renderViewContent(view) {
   (renderers[view] || renderHome)(content);
 }
 
-function showView(view) {
+function showView(view, { focus = true } = {}) {
+  if (view !== "chat" && !VIEW_COPY[view]) view = "home";
+  appState.currentView = view;
   const chat = view === "chat";
+  try {
+    window.history.replaceState(null, "", chat ? window.location.pathname + window.location.search : `#${view}`);
+  } catch (_error) { /* hash sync is cosmetic */ }
   const workspace = document.getElementById("workspace-view");
   const canvasContent = document.querySelector(".canvas-content");
   const leftStack = document.querySelector(".left-stack");
@@ -1061,8 +1111,8 @@ function showView(view) {
     document.getElementById("workspace-view-title").textContent = copy[0];
     document.getElementById("workspace-view-summary").textContent = copy[1];
     renderViewContent(view);
-    workspace?.focus({ preventScroll: true });
-  } else {
+    if (focus) workspace?.focus({ preventScroll: true });
+  } else if (focus) {
     document.getElementById("ask-input")?.focus({ preventScroll: true });
   }
 }
@@ -1110,7 +1160,7 @@ function wireNav() {
           appState.history = [];
           window.localStorage.removeItem(HISTORY_KEY);
           updateWorkspaceSummary();
-          showView("history");
+          showView(appState.currentView === "chat" ? "history" : appState.currentView, { focus: false });
           showToast("Saved history cleared.", "success");
         }
         break;
@@ -1165,5 +1215,9 @@ document.addEventListener("DOMContentLoaded", () => {
   wirePopovers();
   wirePreviewControl();
   wireGlobalActions();
+  const initialView = window.location.hash.replace("#", "");
+  if (initialView && initialView !== "chat" && VIEW_COPY[initialView]) {
+    showView(initialView, { focus: false });
+  }
   checkBackendHealth({ quiet: true });
 });

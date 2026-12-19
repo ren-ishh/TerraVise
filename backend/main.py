@@ -10,6 +10,7 @@ from io import BytesIO
 from pathlib import Path
 from time import perf_counter
 from typing import Any
+from urllib.parse import parse_qs
 
 from fastapi import FastAPI, File, Form, UploadFile
 from fastapi.responses import JSONResponse
@@ -38,6 +39,70 @@ UPLOAD_CHUNK_BYTES = 1024 * 1024
 # routing/validation/inference section, but run it in a threadpool so the
 # event loop (and /api/health) stays responsive during inference.
 _INFERENCE_LOCK = threading.Lock()
+
+_CACHEABLE_SUFFIXES = frozenset(
+    {".css", ".js", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".ico", ".woff", ".woff2"}
+)
+_STATIC_MAX_AGE = 604800  # one week
+
+
+def _cache_control_for(path: str, query_string: str = "") -> str | None:
+    """Cache-Control for a frontend response, or None to leave it untouched.
+
+    HTML (and anything unversioned outside ``assets/``) must revalidate so a
+    redesign is never masked by a stale copy. Versioned assets (``?v=...``)
+    may be cached immutably because the URL changes with the content;
+    unversioned ``assets/`` files get the same lifetime without ``immutable``
+    so a replaced file is still picked up within the week. API responses are
+    never given cache headers here.
+    """
+    if path == "/api" or path.startswith("/api/"):
+        return None
+    suffix = Path(path).suffix.lower()
+    versioned = any(parse_qs(query_string).get("v", []))
+    if suffix in _CACHEABLE_SUFFIXES and (versioned or "/assets/" in path):
+        value = f"public, max-age={_STATIC_MAX_AGE}"
+        return f"{value}, immutable" if versioned else value
+    return "no-cache"
+
+
+class _CacheHeadersMiddleware:
+    """Pure-ASGI middleware adding Cache-Control to frontend responses.
+
+    Header-only: response bodies (including file responses) pass through
+    untouched, unlike BaseHTTPMiddleware which buffers them.
+    """
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(self, scope: dict, receive: Any, send: Any) -> None:
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+        cache_control = _cache_control_for(
+            scope.get("path", "/"),
+            scope.get("query_string", b"").decode("latin-1"),
+        )
+        if cache_control is None:
+            await self.app(scope, receive, send)
+            return
+
+        async def send_with_cache_header(message: dict) -> None:
+            if message["type"] == "http.response.start" and message["status"] in (200, 304):
+                headers = [
+                    (name, value)
+                    for name, value in message.get("headers", [])
+                    if name.lower() != b"cache-control"
+                ]
+                headers.append((b"cache-control", cache_control.encode("latin-1")))
+                message = {**message, "headers": headers}
+            await send(message)
+
+        await self.app(scope, receive, send_with_cache_header)
+
+
+app.add_middleware(_CacheHeadersMiddleware)
 
 
 class NamedBytesIO(BytesIO):

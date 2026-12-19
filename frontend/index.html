@@ -4,11 +4,20 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>TerraVise — Satellite Imagery Intelligence</title>
-<link rel="stylesheet" href="style.css?v=20261220a" />
-<link rel="stylesheet" href="intro.css" />
-<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%20100%20100'%3E%3Ctext%20y='.9em'%20font-size='90'%3E%F0%9F%9B%B0%EF%B8%8F%3C/text%3E%3C/svg%3E" />
+<meta name="description" content="TerraVise (SatQuery AI) answers questions about uploaded satellite imagery: visual question answering, captioning, zero-shot grounding, change detection, and optical–SAR fusion, served by a local FastAPI app." />
+<meta name="theme-color" content="#050b16" />
+<meta name="color-scheme" content="dark" />
+<meta property="og:type" content="website" />
+<meta property="og:site_name" content="TerraVise" />
+<meta property="og:title" content="TerraVise — Satellite Imagery Intelligence" />
+<meta property="og:description" content="Ask questions about uploaded satellite imagery: VQA, captioning, grounding, change detection, and optical–SAR fusion." />
+<meta name="twitter:card" content="summary" />
+<link rel="stylesheet" href="style.css?v=20261220b" />
+<link rel="stylesheet" href="intro.css?v=20261220b" />
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2064%2064'%3E%3Crect%20width='64'%20height='64'%20rx='14'%20fill='%23050b16'/%3E%3Ccircle%20cx='32'%20cy='34'%20r='13'%20fill='none'%20stroke='%237dd3fc'%20stroke-width='4'/%3E%3Cellipse%20cx='32'%20cy='34'%20rx='26'%20ry='10'%20fill='none'%20stroke='%232dd4bf'%20stroke-width='3.5'%20transform='rotate(-18%2032%2034)'/%3E%3Ccircle%20cx='53'%20cy='22'%20r='4'%20fill='%23ffffff'/%3E%3C/svg%3E" />
 </head>
 <body>
+  <a class="skip-link" href="#main-content">Skip to main content</a>
   <!-- Full-Screen Space Intro -->
   <section id="teravise-intro" class="intro-overlay" role="region" aria-label="TerraVise introduction">
     <!-- Pure Deep Space Starfield & Drifting Asteroids Canvas (No Corner Color Glows) -->
@@ -134,7 +143,7 @@
           </svg>
         </div>
 
-        <div id="wordmark" class="wordmark" aria-label="TerraVise">
+        <div id="wordmark" class="wordmark" role="img" aria-label="TerraVise">
           <span class="letter">T</span>
           <span class="letter">e</span>
           <span class="letter">r</span>
@@ -163,6 +172,7 @@
 
     <!-- Bottom-Right Controls -->
     <div class="intro-controls">
+      <span id="audio-hint" class="audio-hint is-hidden" aria-hidden="true">Tap anywhere for sound</span>
       <button id="intro-sound-btn" class="intro-btn intro-btn-sound" type="button" aria-pressed="false">Enable Sound</button>
       <button id="skip-intro-btn" class="intro-btn intro-btn-skip" type="button">
         Skip Intro
@@ -173,7 +183,7 @@
   <div class="app">
 
     <!-- ============ LEFT SIDEBAR ============ -->
-    <aside class="sidebar">
+    <aside class="sidebar" aria-label="TerraVise navigation">
       <div class="brand">
         <div class="brand-mark"><img src="assets/terravise-logo.png" alt="TerraVise logo" width="38" height="38" /></div>
         <div class="brand-text">
@@ -225,7 +235,7 @@
     </aside>
 
     <!-- ============ MAIN CANVAS ============ -->
-    <main class="main">
+    <main class="main" id="main-content" tabindex="-1">
       <section class="canvas">
 
         <!-- Scenic hero artwork -->
@@ -254,7 +264,7 @@
                     <span id="notification-count" class="icon-count" hidden></span>
                   </button>
                   <section class="topbar-popover notifications-popover" id="notifications-popover" aria-label="Recent activity" hidden>
-                    <div class="popover-heading"><h2>Recent activity</h2><button class="text-button" id="clear-notifications" type="button">Clear</button></div>
+                    <div class="popover-heading"><p class="popover-title">Recent activity</p><button class="text-button" id="clear-notifications" type="button">Clear</button></div>
                     <p class="popover-empty" id="notifications-empty">Your query and service updates will appear here.</p>
                     <ul class="notification-list" id="notification-list"></ul>
                   </section>
@@ -267,7 +277,7 @@
                     </svg>
                   </button>
                   <section class="topbar-popover workspace-popover" id="workspace-info-popover" aria-label="Workspace information" hidden>
-                    <div class="popover-heading"><h2>TerraVise workspace</h2></div>
+                    <div class="popover-heading"><p class="popover-title">TerraVise workspace</p></div>
                     <p>Analyze images with VQA, captioning, grounding, change detection, and optical–SAR fusion.</p>
                     <div class="popover-actions">
                       <button class="popover-action" type="button" data-open-view="knowledge">View capabilities</button>
@@ -282,6 +292,12 @@
 
           <!-- Left column: search + hero copy -->
           <div class="left-stack">
+
+            <div class="hero-copy">
+              <p class="hero-eyebrow">SatQuery AI workspace</p>
+              <h1>Satellite imagery, <span class="accent">answered.</span></h1>
+              <p class="hero-subtitle">Upload one image for visual question answering, captioning, or zero-shot grounding — or two for change detection and optical–SAR fusion. Every result shows its per-tool confidence and the evidence behind it.</p>
+            </div>
 
             <section class="search-zone" aria-label="Ask TerraVise">
               <form class="search-bar" id="ask-form">
@@ -304,7 +320,7 @@
                     <path d="M8.5 12.5 13 8a3.5 3.5 0 0 1 5 5l-6.4 6.4a5 5 0 0 1-7.1-7.1l6.6-6.6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
                   </svg>
                 </button>
-                <button type="submit" class="search-submit" aria-label="Ask">›</button>
+                <button type="submit" class="search-submit" aria-label="Ask" title="Ask">›</button>
               </form>
               <input id="ask-images" class="file-input" type="file" accept=".tif,.tiff,.png,.jpg,.jpeg" multiple tabindex="-1" aria-label="Upload one satellite image, or two for change detection or optical–SAR fusion" aria-describedby="compatibility-status" />
 
@@ -387,7 +403,7 @@
             <header class="workspace-view-header">
               <div>
                 <p class="workspace-eyebrow">TerraVise workspace</p>
-                <h1 id="workspace-view-title"></h1>
+                <h2 id="workspace-view-title"></h2>
                 <p id="workspace-view-summary"></p>
               </div>
               <button class="workspace-primary-action" id="workspace-chat-button" type="button">Open Chat</button>
@@ -401,7 +417,7 @@
 
         <!-- Answer panel stays hidden until a query is submitted. -->
         <div class="ask-answer" id="ask-answer" role="region" aria-labelledby="ask-answer-heading" tabindex="-1" hidden>
-          <button class="ask-answer-close" id="ask-answer-close" type="button" aria-label="Close">✕</button>
+          <button class="ask-answer-close" id="ask-answer-close" type="button" aria-label="Close result panel">✕</button>
           <p class="ask-answer-question" id="ask-answer-question"></p>
           <p class="sr-only" id="ask-live-status" role="status" aria-live="polite"></p>
           <section class="ask-answer-section ask-result-summary" id="ask-result-summary" aria-labelledby="ask-result-summary-heading" hidden>
@@ -434,7 +450,7 @@
     </main>
   </div>
 
-  <script src="script.js?v=20261220a"></script>
-  <script src="intro.js"></script>
+  <script src="script.js?v=20261220b"></script>
+  <script src="intro.js?v=20261220b"></script>
 </body>
 </html>

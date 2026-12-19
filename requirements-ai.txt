@@ -7,3 +7,8 @@ peft>=0.13,<1
 sentence-transformers>=3.2,<6
 scikit-learn>=1.5,<2
 matplotlib>=3.9,<4
+# Used by training/evaluation scripts and checkpoint loading
+pandas>=2.0,<3
+lmdb>=1.4,<2
+safetensors>=0.4,<1
+huggingface-hub>=0.24,<1

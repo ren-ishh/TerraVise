@@ -6,7 +6,8 @@
   // =========================================================
   const overlay = document.getElementById("teravise-intro");
   const canvas = document.getElementById("space-canvas");
-  const ctx = canvas.getContext("2d");
+  const ctx = canvas ? canvas.getContext("2d") : null;
+  if (!overlay || !canvas || !ctx) return;
 
   const brandLockup = document.getElementById("brand-lockup");
   const orbitalEmblem = document.getElementById("orbital-emblem");
@@ -55,16 +56,18 @@
   // Space Canvas: White & Yellow-White Twinkling Stars & Asteroids
   // =========================================================
   const STAR_PALETTE = [
-    { color: "#ffffff", weight: 0.56 }, // pure white
-    { color: "#fffdf2", weight: 0.22 }, // warm white
-    { color: "#fef9c3", weight: 0.22 }  // yellow-white
+    { color: "#ffffff", weight: 0.52 }, // pure white
+    { color: "#fffdf2", weight: 0.18 }, // warm white
+    { color: "#fef9c3", weight: 0.14 }, // yellow-white
+    { color: "#bae6fd", weight: 0.10 }, // pale cyan
+    { color: "#99f6e4", weight: 0.06 }  // pale teal
   ];
 
   let stars = [];
   let asteroids = [];
   let shootingStars = [];
   let nextMeteorAt = 0;
-  let milkyWayCanvas = null;
+  let backdropCanvas = null;
   let canvasWidth = 0;
   let canvasHeight = 0;
   let canvasRafId = null;
@@ -81,37 +84,93 @@
     return "#ffffff";
   }
 
-  function buildMilkyWayLayer() {
-    milkyWayCanvas = document.createElement("canvas");
-    milkyWayCanvas.width = Math.max(1, canvasWidth);
-    milkyWayCanvas.height = Math.max(1, canvasHeight);
-    const mctx = milkyWayCanvas.getContext("2d");
-    if (!mctx) return;
+  function buildBackdropLayer() {
+    backdropCanvas = document.createElement("canvas");
+    backdropCanvas.width = Math.max(1, canvasWidth);
+    backdropCanvas.height = Math.max(1, canvasHeight);
+    const bctx = backdropCanvas.getContext("2d");
+    if (!bctx) return;
+    const w = canvasWidth;
+    const h = canvasHeight;
 
-    // Fine distant micro-star band across pure black space (no blue background shade)
-    mctx.save();
-    mctx.translate(canvasWidth * 0.5, canvasHeight * 0.48);
-    mctx.rotate(-0.42);
+    // Nebula colour washes, kept away from the centre for text contrast.
+    const nebulae = [
+      { x: 0.14, y: 0.16, r: 0.42, color: "14, 116, 144", alpha: 0.20 },
+      { x: 0.88, y: 0.14, r: 0.38, color: "37, 99, 235", alpha: 0.15 },
+      { x: 0.82, y: 0.86, r: 0.44, color: "13, 148, 136", alpha: 0.13 },
+      { x: 0.08, y: 0.82, r: 0.34, color: "76, 29, 149", alpha: 0.11 }
+    ];
+    for (let i = 0; i < nebulae.length; i++) {
+      const n = nebulae[i];
+      const radius = Math.max(w, h) * n.r;
+      const grad = bctx.createRadialGradient(w * n.x, h * n.y, 0, w * n.x, h * n.y, radius);
+      grad.addColorStop(0, `rgba(${n.color}, ${n.alpha})`);
+      grad.addColorStop(1, `rgba(${n.color}, 0)`);
+      bctx.fillStyle = grad;
+      bctx.fillRect(0, 0, w, h);
+    }
 
-    const bandLen = Math.hypot(canvasWidth, canvasHeight) * 1.25;
-    const bandHalfH = Math.max(150, canvasHeight * 0.28);
-
-    const dustCount = Math.max(260, Math.min(520, Math.floor((canvasWidth * canvasHeight) / 3600)));
+    // Fine distant micro-star dust band, tilted across the frame.
+    bctx.save();
+    bctx.translate(w * 0.5, h * 0.46);
+    bctx.rotate(-0.42);
+    const bandLen = Math.hypot(w, h) * 1.25;
+    const bandHalfH = Math.max(150, h * 0.28);
+    const dustCount = Math.max(220, Math.min(460, Math.floor((w * h) / 4200)));
     for (let i = 0; i < dustCount; i++) {
       const gx = (Math.random() - 0.5) * bandLen;
       const gy = ((Math.random() + Math.random() + Math.random()) / 3 - 0.5) * bandHalfH * 1.9;
       const r = 0.35 + Math.random() * 0.75;
-      mctx.globalAlpha = 0.14 + Math.random() * 0.34;
-      mctx.fillStyle = Math.random() < 0.65 ? "#ffffff" : "#fef9c3";
-      mctx.beginPath();
-      mctx.arc(gx, gy, r, 0, Math.PI * 2);
-      mctx.fill();
+      bctx.globalAlpha = 0.10 + Math.random() * 0.30;
+      const pick = Math.random();
+      bctx.fillStyle = pick < 0.62 ? "#ffffff" : pick < 0.84 ? "#fef9c3" : "#bae6fd";
+      bctx.beginPath();
+      bctx.arc(gx, gy, r, 0, Math.PI * 2);
+      bctx.fill();
     }
-    mctx.restore();
+    bctx.restore();
+    bctx.globalAlpha = 1;
+
+    // Faint orbital survey rings around the centre stage.
+    const rings = [
+      { rx: 0.34, ry: 0.175, rot: -0.18, color: "rgba(125, 211, 252, 0.055)", dash: null },
+      { rx: 0.47, ry: 0.245, rot: 0.12, color: "rgba(45, 212, 191, 0.04)", dash: [2, 8] }
+    ];
+    for (let i = 0; i < rings.length; i++) {
+      const ring = rings[i];
+      bctx.save();
+      bctx.strokeStyle = ring.color;
+      bctx.lineWidth = 1;
+      if (ring.dash) bctx.setLineDash(ring.dash);
+      bctx.beginPath();
+      bctx.ellipse(w * 0.5, h * 0.47, w * ring.rx, h * ring.ry, ring.rot, 0, Math.PI * 2);
+      bctx.stroke();
+      bctx.restore();
+    }
+
+    // Earth-horizon glow rising from the bottom edge.
+    const horizonGrad = bctx.createLinearGradient(0, h * 0.84, 0, h);
+    horizonGrad.addColorStop(0, "rgba(56, 189, 248, 0.16)");
+    horizonGrad.addColorStop(0.55, "rgba(14, 116, 144, 0.08)");
+    horizonGrad.addColorStop(1, "rgba(5, 11, 22, 0)");
+    bctx.save();
+    bctx.fillStyle = horizonGrad;
+    bctx.beginPath();
+    bctx.ellipse(w * 0.5, h * 1.22, w * 0.74, h * 0.34, 0, Math.PI, Math.PI * 2);
+    bctx.closePath();
+    bctx.fill();
+    bctx.strokeStyle = "rgba(125, 211, 252, 0.22)";
+    bctx.lineWidth = 1.2;
+    bctx.shadowColor = "rgba(56, 189, 248, 0.55)";
+    bctx.shadowBlur = 14;
+    bctx.beginPath();
+    bctx.ellipse(w * 0.5, h * 1.22, w * 0.74, h * 0.34, 0, Math.PI * 1.08, Math.PI * 1.92);
+    bctx.stroke();
+    bctx.restore();
   }
 
   function createAsteroid(randomX) {
-    const size = 7 + Math.random() * 16;
+    const size = 6 + Math.random() * 13;
     const vertexCount = 7 + Math.floor(Math.random() * 4);
     const vertices = [];
     for (let i = 0; i < vertexCount; i++) {
@@ -131,7 +190,8 @@
       vr: (Math.random() - 0.5) * 0.35,
       size,
       vertices,
-      alpha: 0.22 + Math.random() * 0.20
+      alpha: 0.15 + Math.random() * 0.15,
+      gradient: null
     };
   }
 
@@ -150,46 +210,59 @@
 
   function populateSpaceField() {
     const area = canvasWidth * canvasHeight;
-    const starCount = Math.max(180, Math.min(340, Math.floor(area / 5200)));
+    const starCount = Math.max(140, Math.min(300, Math.floor(area / 6200)));
 
     stars = [];
     for (let i = 0; i < starCount; i++) {
-      const bright = Math.random() < 0.20;
-      const hero = bright && Math.random() < 0.28;
+      const bright = Math.random() < 0.18;
+      const hero = bright && Math.random() < 0.24;
+      // Depth 0 (far) .. 1 (near): near stars are larger and drift faster,
+      // giving the field parallax instead of a flat sheet.
+      const depth = Math.pow(Math.random(), 1.6);
       stars.push({
         x: Math.random() * canvasWidth,
         y: Math.random() * canvasHeight,
-        r: hero ? 1.8 + Math.random() * 0.9 : bright ? 1.25 + Math.random() * 1.15 : 0.5 + Math.random() * 0.95,
+        r: (hero ? 1.7 + Math.random() * 0.8 : bright ? 1.15 + Math.random() * 1.0 : 0.45 + Math.random() * 0.8) * (0.65 + depth * 0.6),
         color: pickStarColor(),
-        baseAlpha: bright ? 0.68 + Math.random() * 0.30 : 0.32 + Math.random() * 0.46,
-        twinkleSpeed: 0.9 + Math.random() * 2.5,
+        baseAlpha: (bright ? 0.66 + Math.random() * 0.30 : 0.28 + Math.random() * 0.44) * (0.55 + depth * 0.45),
+        twinkleSpeed: 0.7 + Math.random() * 2.1,
         phase: Math.random() * Math.PI * 2,
-        vx: (Math.random() - 0.5) * 2.8,
-        vy: -1.2 - Math.random() * 2.8,
+        vx: (Math.random() - 0.5) * (0.8 + depth * 3.4),
+        vy: -(0.35 + depth * 2.6) - Math.random() * 0.8,
         bright,
         hero
       });
     }
 
-    const asteroidCount = 7;
+    const asteroidCount = canvasWidth < 560 ? 3 : 5;
     asteroids = [];
     for (let i = 0; i < asteroidCount; i++) {
       asteroids.push(createAsteroid(true));
     }
 
     shootingStars = [];
-    nextMeteorAt = performance.now() + 2600;
+    nextMeteorAt = performance.now() + 3400;
   }
 
   function resizeCanvas() {
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    canvasWidth = window.innerWidth;
-    canvasHeight = window.innerHeight;
+    const width = window.innerWidth;
+    const height = window.innerHeight;
+    if (width === canvasWidth && height === canvasHeight && stars.length > 0) return;
+
+    const scaleX = canvasWidth ? width / canvasWidth : 1;
+    const scaleY = canvasHeight ? height / canvasHeight : 1;
+    stars.forEach((star) => { star.x *= scaleX; star.y *= scaleY; });
+    asteroids.forEach((rock) => { rock.x *= scaleX; rock.y *= scaleY; });
+    shootingStars.forEach((meteor) => { meteor.x *= scaleX; meteor.y *= scaleY; });
+
+    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    canvasWidth = width;
+    canvasHeight = height;
     canvas.width = Math.floor(canvasWidth * dpr);
     canvas.height = Math.floor(canvasHeight * dpr);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    buildMilkyWayLayer();
-    populateSpaceField();
+    buildBackdropLayer();
+    if (stars.length === 0) populateSpaceField();
   }
 
   function renderSpaceFrame(now) {
@@ -201,63 +274,58 @@
 
     ctx.clearRect(0, 0, canvasWidth, canvasHeight);
 
-    // Subtle deep-space galactic dust band
-    if (milkyWayCanvas) {
-      ctx.drawImage(milkyWayCanvas, 0, 0, canvasWidth, canvasHeight);
+    // Static nebula / dust band / orbital rings / horizon layer.
+    if (backdropCanvas) {
+      ctx.drawImage(backdropCanvas, 0, 0, canvasWidth, canvasHeight);
     }
 
     for (let i = 0; i < stars.length; i++) {
-      const s = stars[i];
-      s.x += s.vx * dt;
-      s.y += s.vy * dt;
+      const star = stars[i];
+      star.x += star.vx * dt;
+      star.y += star.vy * dt;
 
-      if (s.x < -6) s.x = canvasWidth + 6;
-      if (s.x > canvasWidth + 6) s.x = -6;
-      if (s.y < -6) s.y = canvasHeight + 6;
-      if (s.y > canvasHeight + 6) s.y = -6;
+      if (star.x < -6) star.x = canvasWidth + 6;
+      if (star.x > canvasWidth + 6) star.x = -6;
+      if (star.y < -6) star.y = canvasHeight + 6;
+      if (star.y > canvasHeight + 6) star.y = -6;
 
-      const twinkle = 0.52 + 0.48 * Math.sin(t * s.twinkleSpeed + s.phase);
-      const alpha = Math.max(0.08, Math.min(1, s.baseAlpha * twinkle));
+      const twinkle = 0.55 + 0.45 * Math.sin(t * star.twinkleSpeed + star.phase);
+      const alpha = Math.max(0.06, Math.min(1, star.baseAlpha * twinkle));
 
-      if (s.bright) {
-        ctx.save();
-        ctx.globalAlpha = alpha * 0.28;
-        ctx.fillStyle = s.color;
+      if (star.bright) {
+        ctx.globalAlpha = alpha * 0.22;
+        ctx.fillStyle = star.color;
         ctx.beginPath();
-        ctx.arc(s.x, s.y, s.r * 3.2, 0, Math.PI * 2);
+        ctx.arc(star.x, star.y, star.r * 3.4, 0, Math.PI * 2);
         ctx.fill();
-        ctx.restore();
       }
 
-      // Subtle 4-point diffraction star glint on brightest hero stars
-      if (s.hero) {
-        const spike = s.r * (4.4 + 1.4 * twinkle);
-        ctx.save();
-        ctx.globalAlpha = alpha * 0.48;
-        ctx.strokeStyle = s.color;
+      // Subtle 4-point diffraction glint on the brightest hero stars.
+      if (star.hero) {
+        const spike = star.r * (4.2 + 1.3 * twinkle);
+        ctx.globalAlpha = alpha * 0.42;
+        ctx.strokeStyle = star.color;
         ctx.lineWidth = 0.75;
         ctx.beginPath();
-        ctx.moveTo(s.x - spike, s.y);
-        ctx.lineTo(s.x + spike, s.y);
-        ctx.moveTo(s.x, s.y - spike);
-        ctx.lineTo(s.x, s.y + spike);
+        ctx.moveTo(star.x - spike, star.y);
+        ctx.lineTo(star.x + spike, star.y);
+        ctx.moveTo(star.x, star.y - spike);
+        ctx.lineTo(star.x, star.y + spike);
         ctx.stroke();
-        ctx.restore();
       }
 
-      ctx.save();
       ctx.globalAlpha = alpha;
-      ctx.fillStyle = s.color;
+      ctx.fillStyle = star.color;
       ctx.beginPath();
-      ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
+      ctx.arc(star.x, star.y, star.r, 0, Math.PI * 2);
       ctx.fill();
-      ctx.restore();
     }
+    ctx.globalAlpha = 1;
 
-    // Occasional distant shooting star
+    // Occasional distant shooting star.
     if (now >= nextMeteorAt) {
       spawnShootingStar();
-      nextMeteorAt = now + 3800 + Math.random() * 3400;
+      nextMeteorAt = now + 5200 + Math.random() * 4200;
     }
 
     if (shootingStars.length > 0) {
@@ -270,17 +338,16 @@
         m.x += m.vx * dt;
         m.y += m.vy * dt;
 
-        const p = m.life / m.maxLife;
-        const fade = Math.sin(p * Math.PI);
+        const progress = m.life / m.maxLife;
+        const fade = Math.sin(progress * Math.PI);
         const speed = Math.hypot(m.vx, m.vy) || 1;
         const tx = m.x - (m.vx / speed) * m.len;
         const ty = m.y - (m.vy / speed) * m.len;
 
         const grad = ctx.createLinearGradient(m.x, m.y, tx, ty);
-        grad.addColorStop(0, `rgba(255, 253, 240, ${(0.75 * fade).toFixed(3)})`);
-        grad.addColorStop(1, "rgba(254, 249, 195, 0)");
+        grad.addColorStop(0, `rgba(255, 253, 240, ${(0.7 * fade).toFixed(3)})`);
+        grad.addColorStop(1, "rgba(186, 230, 253, 0)");
 
-        ctx.save();
         ctx.strokeStyle = grad;
         ctx.lineWidth = 1.4;
         ctx.lineCap = "round";
@@ -288,7 +355,6 @@
         ctx.moveTo(m.x, m.y);
         ctx.lineTo(tx, ty);
         ctx.stroke();
-        ctx.restore();
 
         nextMeteors.push(m);
       }
@@ -306,11 +372,18 @@
         continue;
       }
 
+      // Gradient is in the asteroid's local space, so build it once.
+      if (!a.gradient) {
+        a.gradient = ctx.createLinearGradient(-a.size, -a.size, a.size, a.size);
+        a.gradient.addColorStop(0, "rgba(100, 116, 139, 0.66)");
+        a.gradient.addColorStop(0.55, "rgba(30, 41, 59, 0.9)");
+        a.gradient.addColorStop(1, "rgba(5, 11, 22, 0.97)");
+      }
+
       ctx.save();
       ctx.translate(a.x, a.y);
       ctx.rotate(a.rotation);
       ctx.globalAlpha = a.alpha;
-
       ctx.beginPath();
       for (let v = 0; v < a.vertices.length; v++) {
         const pt = a.vertices[v];
@@ -318,25 +391,20 @@
         else ctx.lineTo(pt.x, pt.y);
       }
       ctx.closePath();
-
-      const grad = ctx.createLinearGradient(-a.size, -a.size, a.size, a.size);
-      grad.addColorStop(0, "rgba(71, 85, 105, 0.72)");
-      grad.addColorStop(0.55, "rgba(15, 23, 42, 0.92)");
-      grad.addColorStop(1, "rgba(2, 6, 23, 0.98)");
-      ctx.fillStyle = grad;
+      ctx.fillStyle = a.gradient;
       ctx.fill();
-
-      ctx.strokeStyle = "rgba(148, 163, 184, 0.22)";
+      ctx.strokeStyle = "rgba(148, 197, 235, 0.20)";
       ctx.lineWidth = 0.85;
       ctx.stroke();
       ctx.restore();
     }
+    ctx.globalAlpha = 1;
 
     canvasRafId = requestAnimationFrame(renderSpaceFrame);
   }
 
   function startSpaceCanvas() {
-    if (canvasRunning) return;
+    if (canvasRunning || document.hidden) return;
     canvasRunning = true;
     lastFrameTime = 0;
     canvasRafId = requestAnimationFrame(renderSpaceFrame);
@@ -356,7 +424,7 @@
   class Pure3DRingRenderer {
     constructor(targetCanvas) {
       this.canvas = targetCanvas;
-      this.ctx = this.canvas.getContext("2d");
+      this.ctx = targetCanvas ? targetCanvas.getContext("2d") : null;
       this.logicalSize = 210;
       this.dpr = 1;
       this.radialSegs = 96;
@@ -448,6 +516,7 @@
     }
 
     resize() {
+      if (!this.canvas || !this.ctx) return;
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
       const rect = this.canvas.getBoundingClientRect();
       const size = Math.max(160, Math.round(rect.width || 210));
@@ -713,6 +782,7 @@
       this.isPlaying = false;
       this.introStartPerf = 0;
       this.unlockBound = false;
+      this.unlockHandler = null;
     }
 
     ensureContext() {
@@ -910,7 +980,7 @@
             }
           }
         }).catch(() => {});
-        return;
+        return true; // pending unlock; playback starts on first gesture
       }
 
       if (fromUserGesture && ctx.state === "suspended") {
@@ -924,7 +994,7 @@
 
     beginPlayback(introStartPerf) {
       const ctx = this.ctx;
-      if (!ctx) return;
+      if (!ctx || this.isPlaying) return;
 
       this.isPlaying = true;
       const now = ctx.currentTime;
@@ -1024,17 +1094,14 @@
       this.unlockBound = true;
 
       const onGesture = () => {
+        // (handler reference kept on the instance so stop() can unbind)
         if (!this.ctx) this.ensureContext();
         if (!this.ctx) return;
 
         this.ctx.resume().then(() => {
           this.showAudioHint(false);
           if (this.ctx.state === "running") {
-            this.unlockBound = false;
-            window.removeEventListener("pointerdown", onGesture, true);
-            window.removeEventListener("mousedown", onGesture, true);
-            window.removeEventListener("keydown", onGesture, true);
-            window.removeEventListener("touchstart", onGesture, true);
+            this.unbindAutoUnlock();
           }
           if (introActive && !this.isPlaying) {
             this.beginPlayback(this.introStartPerf);
@@ -1042,14 +1109,27 @@
         }).catch(() => {});
       };
 
+      this.unlockHandler = onGesture;
       window.addEventListener("pointerdown", onGesture, true);
       window.addEventListener("mousedown", onGesture, true);
       window.addEventListener("keydown", onGesture, true);
       window.addEventListener("touchstart", onGesture, true);
     }
 
+    unbindAutoUnlock() {
+      if (!this.unlockHandler) return;
+      window.removeEventListener("pointerdown", this.unlockHandler, true);
+      window.removeEventListener("mousedown", this.unlockHandler, true);
+      window.removeEventListener("keydown", this.unlockHandler, true);
+      window.removeEventListener("touchstart", this.unlockHandler, true);
+      this.unlockHandler = null;
+      this.unlockBound = false;
+    }
+
     stop(fadeSeconds = 0.45) {
       this.clearCueTimers();
+      this.unbindAutoUnlock();
+      this.showAudioHint(false);
 
       if (!this.isPlaying || !this.ctx) {
         this.isPlaying = false;
@@ -1107,7 +1187,7 @@
 
     resize() {
       if (!this.canvas || !this.ctx) return;
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
       this.width = window.innerWidth;
       this.height = window.innerHeight;
       this.canvas.width = Math.floor(this.width * dpr);
@@ -1273,11 +1353,14 @@
     }
     windWake.clear();
     ring3D.clear();
-    ringCanvas.style.opacity = "0";
-    ringCanvas.style.transform = "translate3d(-9999px, -9999px, 0)";
+    if (ringCanvas) {
+      ringCanvas.style.opacity = "0";
+      ringCanvas.style.transform = "translate3d(-9999px, -9999px, 0)";
+    }
   }
 
   function startRingSweep() {
+    if (!taglineStage || !taglineWrap || !ringCanvas) return;
     stopRingSweep();
     taglineStage.classList.add("is-visible");
     ring3D.resize();
@@ -1290,12 +1373,23 @@
     const fadeOutMs = 450;      // 11.87s -> 12.32s
     const totalMs = sweepRevealMs + holdMs + sweepWipeMs + fadeOutMs;
 
+    // Tagline is centred and static during the sweep: read its rect once
+    // (refreshing only if the viewport size changes) instead of forcing
+    // layout on every animation frame.
+    let wrapRect = taglineWrap.getBoundingClientRect();
+    let rectViewportWidth = window.innerWidth;
+    let rectViewportHeight = window.innerHeight;
+
     function tick(now) {
       if (!introActive) return;
       const elapsed = Math.max(0, now - startTime);
 
-      const wrapRect = taglineWrap.getBoundingClientRect();
-      const ringSize = ring3D.logicalSize || ringCanvas.getBoundingClientRect().width || 210;
+      if (window.innerWidth !== rectViewportWidth || window.innerHeight !== rectViewportHeight) {
+        rectViewportWidth = window.innerWidth;
+        rectViewportHeight = window.innerHeight;
+        wrapRect = taglineWrap.getBoundingClientRect();
+      }
+      const ringSize = ring3D.logicalSize || 210;
       const leftEdge = wrapRect.left - Math.max(48, ringSize * 0.25);
       const rightEdge = Math.min(
         window.innerWidth - ringSize * 0.34,
@@ -1404,11 +1498,13 @@
   function resetChoreographyClasses() {
     stopRingSweep();
     overlay.classList.remove("is-ended", "is-done");
-    orbitalEmblem.classList.remove("phase-emblem-in", "phase-arc-morph");
-    orbitalEmblem.style.removeProperty("--morph-shift-x");
-    brandLockup.classList.remove("phase-wordmark", "phase-title-vanish");
-    taglineStage.classList.remove("is-visible");
-    taglineWrap.style.clipPath = "inset(0 100% 0 0)";
+    if (orbitalEmblem) {
+      orbitalEmblem.classList.remove("phase-emblem-in", "phase-arc-morph");
+      orbitalEmblem.style.removeProperty("--morph-shift-x");
+    }
+    if (brandLockup) brandLockup.classList.remove("phase-wordmark", "phase-title-vanish");
+    if (taglineStage) taglineStage.classList.remove("is-visible");
+    if (taglineWrap) taglineWrap.style.clipPath = "inset(0 100% 0 0)";
 
     if (skipBtn) skipBtn.classList.remove("is-hidden");
     if (replayBtn) replayBtn.classList.add("is-hidden");
@@ -1432,14 +1528,13 @@
       const askInput = appRoot && appRoot.querySelector("#ask-input");
       if (askInput) askInput.focus({ preventScroll: true });
     }
-    if (soundEnabled) spaceAudio.stop(0.18);
     soundEnabled = false;
     if (soundBtn) {
       soundBtn.textContent = "Enable Sound";
       soundBtn.setAttribute("aria-pressed", "false");
     }
     overlay.classList.add("is-ended");
-    taglineWrap.style.clipPath = "inset(0 100% 0 0)";
+    if (taglineWrap) taglineWrap.style.clipPath = "inset(0 100% 0 0)";
 
     if (skipBtn) skipBtn.classList.add("is-hidden");
     if (replayBtn) replayBtn.classList.remove("is-hidden");
@@ -1453,8 +1548,9 @@
   }
 
   function startArcToRingMorph() {
+    if (!taglineWrap || !orbitalEmblem) return;
     const wrapRect = taglineWrap.getBoundingClientRect();
-    const ringSize = ring3D.logicalSize || ringCanvas.getBoundingClientRect().width || 210;
+    const ringSize = ring3D.logicalSize || 210;
     const targetX = wrapRect.left - Math.max(48, ringSize * 0.25);
     const embRect = orbitalEmblem.getBoundingClientRect();
     const embCenterX = embRect.left + embRect.width / 2;
@@ -1464,6 +1560,7 @@
   }
 
   function startIntroSequence(fromUserGesture = false) {
+    if (introActive) return;
     clearPhaseTimers();
     if (!fromUserGesture && hasSeenIntro()) {
       // Already seen: skip straight to the workspace, replay stays available.
@@ -1510,19 +1607,20 @@
     }
 
     requestAnimationFrame(() => {
+      if (!introActive) return;
       updateLockupCenterOffset();
 
       // 0.0s - 3.0s: Rocket drops satellite -> hits sleeping circle -> wakes up & turns toward title
-      orbitalEmblem.classList.add("phase-emblem-in");
+      if (orbitalEmblem) orbitalEmblem.classList.add("phase-emblem-in");
 
       // 3.0s - 6.2s: Glide left while "TerraVise" reveals; emoji watches title & blinks realistically
       schedulePhase(3000, () => {
-        brandLockup.classList.add("phase-wordmark");
+        if (brandLockup) brandLockup.classList.add("phase-wordmark");
       });
 
       // 6.2s - 7.45s: Title vanishes from the end while emoji turns upright & goes back to sleep
       schedulePhase(6200, () => {
-        brandLockup.classList.add("phase-title-vanish");
+        if (brandLockup) brandLockup.classList.add("phase-title-vanish");
       });
 
       // 7.45s - 8.45s: Eyes disappear, circle spins anti-clockwise & shrinks toward ring start
@@ -1562,6 +1660,13 @@
   if (soundBtn) {
     soundBtn.addEventListener("click", (e) => {
       e.stopPropagation();
+      if (!introActive) {
+        soundEnabled = false;
+        spaceAudio.stop(0.05);
+        soundBtn.textContent = "Enable Sound";
+        soundBtn.setAttribute("aria-pressed", "false");
+        return;
+      }
       if (soundEnabled) {
         soundEnabled = false;
         spaceAudio.stop(0.18);
@@ -1577,12 +1682,28 @@
     if (event.matches && introActive) finishIntro();
   });
 
+  window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && introActive) finishIntro();
+  });
+
+  let resizeRafId = null;
   window.addEventListener("resize", () => {
-    resizeCanvas();
-    ring3D.resize();
-    windWake.resize();
-    if (introActive) {
+    if (!introActive || resizeRafId !== null) return;
+    resizeRafId = requestAnimationFrame(() => {
+      resizeRafId = null;
+      if (!introActive) return;
+      resizeCanvas();
+      ring3D.resize();
+      windWake.resize();
       updateLockupCenterOffset();
+    });
+  });
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) {
+      stopSpaceCanvas();
+    } else if (introActive && !reducedMotionQuery.matches) {
+      startSpaceCanvas();
     }
   });
 
