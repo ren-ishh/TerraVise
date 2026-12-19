@@ -40,7 +40,11 @@ def _report_path(path: Path) -> str:
         return path.name
 
 from agent.tools.model_cache import load_clip_model
-from agent.tools.paired_image import DEFAULT_CLIP_MODEL_ID, OpticalSARFusion, run_optical_sar_fusion
+from agent.tools.paired_image import (
+    OpticalSARFusion,
+    load_fusion_checkpoint,
+    run_optical_sar_fusion,
+)
 from preprocessing.image_io import _scale_band, normalize_sar_band
 from scripts.train_optical_sar import LMDBBigEarthNetDataset, _compute_multilabel_metrics, evaluate_model
 
@@ -185,10 +189,11 @@ def evaluate_bigearthnet_test(
     import pandas as pd
     from transformers import CLIPVisionConfig, CLIPVisionModelWithProjection
 
-    ckpt = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
-    class_names = list(ckpt["class_names"])
+    # weights_only=True + schema/allowlist validation (see paired_image).
+    ckpt = load_fusion_checkpoint(checkpoint_path)
+    class_names = ckpt["class_names"]
     class_to_idx = {name: i for i, name in enumerate(class_names)}
-    threshold = float(ckpt.get("threshold", 0.5))
+    threshold = ckpt["threshold"]
 
     df = pd.read_parquet(dataset_dir / "metadata_lithuania_summer.parquet")
     test_df = df[df["split"] == "test"]
@@ -206,15 +211,23 @@ def evaluate_bigearthnet_test(
     ds = LMDBBigEarthNetDataset(dataset_dir / "BENv2_lithuania_summer.lmdb", rows)
     loader = DataLoader(ds, batch_size=batch_size, shuffle=False, num_workers=0)
 
-    vision_cfg = CLIPVisionConfig(**ckpt["clip_vision_config"])
-    model = OpticalSARFusion(
-        num_classes=len(class_names),
-        clip_model_id=str(ckpt.get("clip_model_name", DEFAULT_CLIP_MODEL_ID)),
-        hidden_dim=int(ckpt.get("hidden_dim", 512)),
-        dropout=float(ckpt.get("dropout", 0.2)),
-        optical_encoder=CLIPVisionModelWithProjection(vision_cfg),
-        sar_encoder=CLIPVisionModelWithProjection(vision_cfg),
-    )
+    if ckpt["clip_vision_config"] is not None:
+        vision_cfg = CLIPVisionConfig(**ckpt["clip_vision_config"])
+        model = OpticalSARFusion(
+            num_classes=len(class_names),
+            clip_model_id=ckpt["clip_model_name"],
+            hidden_dim=ckpt["hidden_dim"],
+            dropout=ckpt["dropout"],
+            optical_encoder=CLIPVisionModelWithProjection(vision_cfg),
+            sar_encoder=CLIPVisionModelWithProjection(vision_cfg),
+        )
+    else:
+        model = OpticalSARFusion(
+            num_classes=len(class_names),
+            clip_model_id=ckpt["clip_model_name"],
+            hidden_dim=ckpt["hidden_dim"],
+            dropout=ckpt["dropout"],
+        )
     model.load_state_dict(ckpt["model_state_dict"])
     device = "cuda" if torch.cuda.is_available() else "cpu"
     model = model.to(device).eval()
@@ -267,8 +280,8 @@ def evaluate_rsvqa_lr(
         from transformers import AutoProcessor, BlipForQuestionAnswering
 
         device = "cuda" if torch.cuda.is_available() else "cpu"
-        processor = AutoProcessor.from_pretrained(resolved_path)
-        model = BlipForQuestionAnswering.from_pretrained(resolved_path).to(device).eval()
+        processor = AutoProcessor.from_pretrained(resolved_path, trust_remote_code=False)
+        model = BlipForQuestionAnswering.from_pretrained(resolved_path, trust_remote_code=False).to(device).eval()
 
     ds = load_from_disk(str(dataset_dir))
     val_split_file: Path | None = None
@@ -406,8 +419,8 @@ def evaluate_vrsbench(
 
     resolved_path = _resolve_rsvqa_model_source(model_path)
     device = "cuda" if torch.cuda.is_available() else "cpu"
-    processor = AutoProcessor.from_pretrained(resolved_path)
-    model = BlipForQuestionAnswering.from_pretrained(resolved_path).to(device).eval()
+    processor = AutoProcessor.from_pretrained(resolved_path, trust_remote_code=False)
+    model = BlipForQuestionAnswering.from_pretrained(resolved_path, trust_remote_code=False).to(device).eval()
 
     qa_items: list[tuple[Path, str, str, str]] = []
     for row in records:

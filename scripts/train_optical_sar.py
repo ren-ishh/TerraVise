@@ -244,11 +244,19 @@ def _build_hf_datasets(
     max_train: int,
     max_val: int,
     seed: int,
+    allow_remote_code: bool = False,
 ) -> tuple[Dataset, Dataset, list[str]]:
     from datasets import load_dataset
 
     total = max_train + max_val
-    stream = load_dataset(hf_dataset_id, split="train", streaming=True, trust_remote_code=True)
+    # Remote dataset code is opt-in only (--allow-remote-code); the default
+    # path must never execute code shipped by a dataset repository.
+    stream = load_dataset(
+        hf_dataset_id,
+        split="train",
+        streaming=True,
+        trust_remote_code=allow_remote_code,
+    )
     raw_samples = list(stream.take(total))
     if len(raw_samples) < 2:
         raise RuntimeError(f"Expected >= 2 streamed samples from {hf_dataset_id}, got {len(raw_samples)}.")
@@ -581,6 +589,11 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--curve-path", type=Path, default=REPO_ROOT / "evaluation" / "optical_sar_training_curve.png")
     parser.add_argument("--metrics-path", type=Path, default=REPO_ROOT / "evaluation" / "optical_sar_training_metrics.json")
     parser.add_argument("--synthetic-smoke", action="store_true", help="Run a tiny offline smoke test with dummy encoders.")
+    parser.add_argument(
+        "--allow-remote-code",
+        action="store_true",
+        help="Explicitly allow executing remote dataset code for the HF BigEarthNet loader. Only use for a reviewed, trusted dataset revision.",
+    )
     return parser.parse_args(argv)
 
 
@@ -629,6 +642,7 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
                 max_train=args.max_train_samples,
                 max_val=args.max_val_samples,
                 seed=args.seed,
+                allow_remote_code=args.allow_remote_code,
             )
 
         base_model = OpticalSARFusion(

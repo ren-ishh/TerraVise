@@ -25,6 +25,28 @@
   const skipBtn = document.getElementById("skip-intro-btn");
   const replayBtn = document.getElementById("replay-intro-btn");
 
+  // Remember that the intro has been seen so returning visitors land
+  // straight in the workspace; "Replay Intro" still replays it on demand.
+  const INTRO_SEEN_KEY = "terravise.intro-seen.v1";
+  function hasSeenIntro() {
+    try {
+      return window.localStorage.getItem(INTRO_SEEN_KEY) === "1";
+    } catch (_error) {
+      return false;
+    }
+  }
+  function markIntroSeen() {
+    try {
+      window.localStorage.setItem(INTRO_SEEN_KEY, "1");
+    } catch (_error) {
+      // Storage unavailable (private mode etc.): intro simply plays again.
+    }
+  }
+  function showReplayButton() {
+    if (skipBtn) skipBtn.classList.add("is-hidden");
+    if (replayBtn) replayBtn.classList.remove("is-hidden");
+  }
+
   letters.forEach((el, idx) => {
     el.style.setProperty("--letter-index", String(idx));
   });
@@ -1397,6 +1419,7 @@
   function finishIntro() {
     if (!introActive) return;
     introActive = false;
+    markIntroSeen();
     clearPhaseTimers();
     stopRingSweep();
     stopSpaceCanvas();
@@ -1442,13 +1465,26 @@
 
   function startIntroSequence(fromUserGesture = false) {
     clearPhaseTimers();
-    if (reducedMotionQuery.matches) {
+    if (!fromUserGesture && hasSeenIntro()) {
+      // Already seen: skip straight to the workspace, replay stays available.
       introActive = false;
       stopRingSweep();
       stopSpaceCanvas();
       if (appRoot) appRoot.inert = false;
       document.body.style.overflow = previousBodyOverflow;
       overlay.classList.add("is-ended", "is-done");
+      showReplayButton();
+      return;
+    }
+    if (reducedMotionQuery.matches) {
+      introActive = false;
+      markIntroSeen();
+      stopRingSweep();
+      stopSpaceCanvas();
+      if (appRoot) appRoot.inert = false;
+      document.body.style.overflow = previousBodyOverflow;
+      overlay.classList.add("is-ended", "is-done");
+      showReplayButton();
       return;
     }
 

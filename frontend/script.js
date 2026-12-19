@@ -5,6 +5,9 @@ const HISTORY_KEY = "terravise.analysis-history.v1";
 const PREFERENCES_KEY = "terravise.preferences.v1";
 const MAX_HISTORY_ITEMS = 50;
 const MAX_NOTIFICATIONS = 8;
+const MAX_IMAGES = 2;
+const HEALTH_TIMEOUT_MS = 10000;
+const ANALYSIS_TIMEOUT_MS = 180000;
 
 const SUGGESTED_PROMPTS = [
   { label: "Climate & Weather", prompt: "What weather-related patterns are visible in this satellite image?" },
@@ -44,9 +47,24 @@ function prefersReducedMotion() {
 const storedHistory = readStorage(HISTORY_KEY, []);
 const storedPreferences = readStorage(PREFERENCES_KEY, {});
 
+function sanitizeHistoryItem(item) {
+  if (!item || typeof item.query !== "string") return null;
+  // Deliberately drop any legacy `answer` field: full answers are not kept
+  // in browser history, only the question and small run metadata.
+  return {
+    query: item.query,
+    task: typeof item.task === "string" ? item.task : "analysis",
+    success: Boolean(item.success),
+    confidence: typeof item.confidence === "number" ? item.confidence : null,
+    modelUsed: typeof item.modelUsed === "string" ? item.modelUsed : undefined,
+    latencyMs: typeof item.latencyMs === "number" ? item.latencyMs : null,
+    createdAt: typeof item.createdAt === "string" ? item.createdAt : new Date().toISOString(),
+  };
+}
+
 const appState = {
   history: Array.isArray(storedHistory)
-    ? storedHistory.filter((item) => item && typeof item.query === "string")
+    ? storedHistory.map(sanitizeHistoryItem).filter(Boolean)
     : [],
   notifications: [],
   report: null,
@@ -60,7 +78,15 @@ const appState = {
   },
   backendOnline: null,
   toastTimer: null,
+  inputRevision: 0,
+  requestInFlight: false,
 };
+
+try {
+  window.localStorage.setItem(HISTORY_KEY, JSON.stringify(appState.history));
+} catch (_error) {
+  // Storage may be unavailable; the in-memory history is already sanitized.
+}
 
 if (!["Optical", "SAR"].includes(appState.preferences.defaultModality)) appState.preferences.defaultModality = "Optical";
 appState.preferences.reduceMotion = Boolean(appState.preferences.reduceMotion);
@@ -94,12 +120,123 @@ function createButton(label, className, action, extra = {}) {
   return button;
 }
 
+
+function bumpInputRevision() {
+  appState.inputRevision += 1;
+}
+
+function invalidateReport() {
+  appState.report = null;
+  const download = document.getElementById("ask-report-download");
+  if (download) download.hidden = true;
+  document.querySelectorAll('[data-action="download-report"]').forEach((button) => {
+    button.disabled = true;
+  });
+}
+
+async function fetchWithTimeout(url, options = {}, timeoutMs = ANALYSIS_TIMEOUT_MS) {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } catch (error) {
+    if (error?.name === "AbortError") {
+      const timeoutError = new Error(
+        `The request timed out after ${Math.round(timeoutMs / 1000)} seconds. The service may still be busy; check it and try again.`,
+      );
+      timeoutError.code = "timeout";
+      throw timeoutError;
+    }
+    const networkError = new Error(
+      "Couldn't reach the analysis service. Check that the local FastAPI app is running, then retry.",
+    );
+    networkError.code = "network";
+    networkError.cause = error;
+    throw networkError;
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+function describeErrorDetail(detail) {
+  if (!detail) return "";
+  if (typeof detail === "string") return detail;
+  if (Array.isArray(detail)) {
+    return detail
+      .map((entry) => {
+        if (typeof entry === "string") return entry;
+        const where = Array.isArray(entry?.loc) ? entry.loc.join(".") : "";
+        const message = entry?.msg || entry?.message || "";
+        return [where, message].filter(Boolean).join(": ");
+      })
+      .filter(Boolean)
+      .join("; ");
+  }
+  if (typeof detail === "object") return detail.message || detail.error || "";
+  return String(detail);
+}
+
+// Parse an API response defensively: JSON error/detail, FastAPI validation
+// arrays, non-JSON bodies, and empty bodies all become a readable message.
+async function parseApiResponse(response) {
+  const text = await response.text();
+  let data = null;
+  if (text) {
+    try {
+      data = JSON.parse(text);
+    } catch (_error) {
+      data = null;
+    }
+  }
+  if (!response.ok) {
+    const detail = describeErrorDetail(data?.error) || describeErrorDetail(data?.detail);
+    const message = detail
+      || (text && data === null
+        ? `The service returned an unexpected non-JSON response (HTTP ${response.status}).`
+        : `The request failed (HTTP ${response.status}). Check the image and question, then try again.`);
+    const error = new Error(message);
+    error.code = "http";
+    error.status = response.status;
+    error.data = data;
+    throw error;
+  }
+  if (!data || typeof data !== "object") {
+    const error = new Error("The service returned an unreadable response. Please try again.");
+    error.code = "bad-response";
+    throw error;
+  }
+  return data;
+}
+
+function collectWarnings(data, trace) {
+  const warnings = [];
+  [data?.warnings, trace?.warnings].forEach((list) => {
+    if (Array.isArray(list)) {
+      list.forEach((warning) => {
+        const text = typeof warning === "string" ? warning : describeErrorDetail(warning);
+        if (text && !warnings.includes(text)) warnings.push(text);
+      });
+    }
+  });
+  return warnings;
+}
+
+// A missing/blocked fusion checkpoint returns HTTP 200 with an explanatory
+// answer; surface it as a warning, never as a successful prediction.
+function isBlockedFusion(data, trace) {
+  const status = String(data?.status || trace?.status || "").toLowerCase();
+  if (["blocked", "warning", "unavailable", "not_loaded"].includes(status)) return true;
+  const answer = String(data?.answer || "");
+  const definition = String(data?.confidence_definition || "");
+  return /checkpoint is not loaded|checkpoint.*missing|no inference was executed/i.test(`${answer} ${definition}`);
+}
+
 function updateBackendStatus(online, detail = "") {
   appState.backendOnline = online;
   const statusText = document.getElementById("system-status-text");
   const statusPill = document.querySelector(".status-pill");
   const workspaceStatus = document.getElementById("workspace-backend-status");
-  if (statusText) statusText.textContent = online ? "SYSTEM ONLINE" : "SERVICE OFFLINE";
+  if (statusText) statusText.textContent = online ? "SERVICE AVAILABLE" : "SERVICE UNAVAILABLE";
   if (statusPill) {
     statusPill.classList.toggle("is-offline", !online);
     statusPill.classList.remove("is-checking");
@@ -115,9 +252,13 @@ async function checkBackendHealth({ quiet = false } = {}) {
   statusPill?.classList.add("is-checking");
   statusPill?.classList.remove("is-offline");
   try {
-    const response = await fetch(`${window.VIGYAAN_API_BASE}/api/health`, { method: "GET" });
-    const payload = await response.json();
-    if (!response.ok || payload.status !== "ok") throw new Error(payload.detail || "Health check failed.");
+    const response = await fetchWithTimeout(
+      `${window.VIGYAAN_API_BASE}/api/health`,
+      { method: "GET" },
+      HEALTH_TIMEOUT_MS,
+    );
+    const payload = await parseApiResponse(response);
+    if (payload.status !== "ok") throw new Error(describeErrorDetail(payload.detail) || "Health check failed.");
     updateBackendStatus(true, `${payload.service || "FastAPI"} is available.`);
     if (!quiet) {
       recordNotification("Backend health check passed.", "success");
@@ -135,7 +276,9 @@ async function checkBackendHealth({ quiet = false } = {}) {
 }
 
 function saveHistory(item) {
-  appState.history = [item, ...appState.history].slice(0, MAX_HISTORY_ITEMS);
+  const clean = sanitizeHistoryItem(item);
+  if (!clean) return;
+  appState.history = [clean, ...appState.history].slice(0, MAX_HISTORY_ITEMS);
   try {
     window.localStorage.setItem(HISTORY_KEY, JSON.stringify(appState.history));
   } catch (_error) {
@@ -264,13 +407,25 @@ function wireAskForm() {
   const answerBox = document.getElementById("ask-answer");
   const answerQuestion = document.getElementById("ask-answer-question");
   const answerText = document.getElementById("ask-answer-text");
+  const answerHeading = document.getElementById("ask-answer-heading");
   const answerClose = document.getElementById("ask-answer-close");
+  const liveStatus = document.getElementById("ask-live-status");
+  const summarySection = document.getElementById("ask-result-summary");
+  const summaryBanner = document.getElementById("ask-result-banner");
+  const summaryList = document.getElementById("ask-summary-list");
+  const warningList = document.getElementById("ask-warning-list");
   const imageInput = document.getElementById("ask-images");
+  const attachButton = document.getElementById("attach-images-btn");
+  const uploadButton = document.getElementById("upload-images-btn");
   const fileSummary = document.getElementById("file-summary");
   const compatibilityStatus = document.getElementById("compatibility-status");
+  const selectedFilesList = document.getElementById("selected-files");
   const modalityControls = document.getElementById("modality-controls");
   const modalityA = document.getElementById("modality-a");
   const modalityB = document.getElementById("modality-b");
+  const modalityALabel = document.getElementById("modality-a-label");
+  const modalityBLabel = document.getElementById("modality-b-label");
+  const modalityBField = document.getElementById("modality-b-field");
   const confidenceSection = document.getElementById("ask-confidence-section");
   const confidenceText = document.getElementById("ask-confidence-text");
   const evidenceSection = document.getElementById("ask-evidence-section");
@@ -281,10 +436,36 @@ function wireAskForm() {
   const reportDownload = document.getElementById("ask-report-download");
   if (!form || !input) return;
 
-  function showAnswer(question, text) {
+  function announce(message) {
+    if (!liveStatus) return;
+    // Clear first so repeated identical messages are re-announced.
+    liveStatus.textContent = "";
+    window.setTimeout(() => {
+      liveStatus.textContent = message;
+    }, 30);
+  }
+
+  function focusAnswerPanel() {
     if (!answerBox) return;
-    answerQuestion.textContent = question;
-    answerText.textContent = text;
+    answerBox.scrollIntoView({
+      block: "nearest",
+      behavior: appState.preferences.reduceMotion || prefersReducedMotion() ? "auto" : "smooth",
+    });
+    answerBox.focus({ preventScroll: true });
+  }
+
+  function resetResultSections() {
+    if (summarySection) summarySection.hidden = true;
+    if (summaryBanner) {
+      summaryBanner.hidden = true;
+      summaryBanner.textContent = "";
+      summaryBanner.className = "ask-result-banner";
+    }
+    summaryList?.replaceChildren();
+    if (warningList) {
+      warningList.hidden = true;
+      warningList.replaceChildren();
+    }
     confidenceSection.hidden = true;
     evidenceSection.hidden = true;
     evidenceImage.hidden = true;
@@ -292,36 +473,135 @@ function wireAskForm() {
     evidenceEmpty.hidden = true;
     traceWrap.hidden = true;
     reportDownload.hidden = true;
+  }
+
+  function showAnswer(question, text, heading = "Answer") {
+    if (!answerBox) return;
+    answerQuestion.textContent = `Question: ${question}`;
+    if (answerHeading) answerHeading.textContent = heading;
+    answerText.textContent = text;
+    resetResultSections();
     answerBox.hidden = false;
   }
 
+  function renderSummary({ task, model, router, warnings, banner, bannerKind }) {
+    if (!summarySection || !summaryList) return;
+    summaryList.replaceChildren();
+    const rows = [
+      ["Task", taskLabel(task)],
+      ["Model", model || "Not reported"],
+      ["Router", router || "Not reported"],
+    ];
+    rows.forEach(([label, value]) => {
+      const row = createElement("div", "ask-summary-row");
+      row.append(createElement("dt", "", label), createElement("dd", "", value));
+      summaryList.append(row);
+    });
+    if (banner && summaryBanner) {
+      summaryBanner.textContent = banner;
+      summaryBanner.className = `ask-result-banner is-${bannerKind || "warning"}`;
+      summaryBanner.hidden = false;
+    }
+    if (warningList) {
+      warningList.replaceChildren();
+      warnings.forEach((warning) => warningList.append(createElement("li", "", warning)));
+      warningList.hidden = warnings.length === 0;
+    }
+    summarySection.hidden = false;
+  }
+
+  function routerSummary(trace) {
+    const score = trace.router_score ?? trace.router_confidence;
+    const method = trace.router_score_method || trace.router_method || "";
+    if (typeof score !== "number" || !Number.isFinite(score)) {
+      return method ? `Method: ${method}` : "Not reported";
+    }
+    return `Score ${score.toFixed(3)}${method ? ` (${method})` : ""} — routing similarity, not answer correctness`;
+  }
+
+  function selectedFiles() {
+    return imageInput ? Array.from(imageInput.files || []) : [];
+  }
+
+  function selectedModalities() {
+    return [modalityA?.value || appState.preferences.defaultModality, modalityB?.value || "Optical"];
+  }
+
+  // Reflect the ordered selection immediately (visible status area under the
+  // search bar, not only inside the closed drawer) and reject >2 files
+  // instead of silently analysing the first two.
   function updateImageCompatibility() {
-    const count = imageInput?.files.length || 0;
-    const usedCount = Math.min(count, 2);
-    const selectedModalities = [modalityA?.value || "Optical", modalityB?.value || "Optical"];
+    const files = selectedFiles();
+    const count = files.length;
+    const modalities = selectedModalities();
+    const tooMany = count > MAX_IMAGES;
 
     if (fileSummary) {
       fileSummary.textContent = count === 0
         ? "Upload 1 image, or 2 for change/fusion"
-        : `${usedCount} image${usedCount === 1 ? "" : "s"} selected${count > 2 ? " (first two will be used)" : ""}`;
+        : tooMany
+          ? `${count} images selected — too many (maximum ${MAX_IMAGES})`
+          : `${count} image${count === 1 ? "" : "s"} selected`;
     }
-    if (modalityControls) modalityControls.hidden = count < 2;
-    if (!compatibilityStatus) return;
 
+    if (selectedFilesList) {
+      selectedFilesList.replaceChildren();
+      files.forEach((file, index) => {
+        const modality = index < MAX_IMAGES ? ` — ${modalities[index]}` : " — not accepted";
+        selectedFilesList.append(createElement("li", "", `Image ${index + 1}: ${file.name}${modality}`));
+      });
+      selectedFilesList.hidden = count === 0;
+    }
+
+    if (modalityControls) modalityControls.hidden = count === 0 || tooMany;
+    if (modalityBField) modalityBField.hidden = count < 2;
+    if (modalityALabel) {
+      modalityALabel.textContent = files[0] ? `Image 1 modality (${files[0].name})` : "Image 1 modality";
+    }
+    if (modalityBLabel) {
+      modalityBLabel.textContent = files[1] ? `Image 2 modality (${files[1].name})` : "Image 2 modality";
+    }
+    [modalityA, modalityB].forEach((select) => {
+      if (select) select.disabled = tooMany;
+    });
+
+    if (!compatibilityStatus) return;
+    compatibilityStatus.classList.toggle("is-error", tooMany);
     if (count === 0) {
       compatibilityStatus.textContent = "Select an image to see compatible analyses.";
+    } else if (tooMany) {
+      compatibilityStatus.textContent = `Too many images: ${count} selected, but at most ${MAX_IMAGES} can be analysed. `
+        + "Remove the extra file(s) and select 1 image, or exactly 2 in order. Nothing will be submitted until then.";
     } else if (count === 1) {
-      compatibilityStatus.textContent = `1 ${selectedModalities[0]} image selected — ready for VQA, Captioning, or Grounding.`;
-    } else if (selectedModalities.slice(0, 2).includes("Optical") && selectedModalities.slice(0, 2).includes("SAR")) {
-      compatibilityStatus.textContent = "2 images (Optical + SAR) — ready for Sensor Fusion.";
+      compatibilityStatus.textContent = `Image 1 (${files[0].name}, ${modalities[0]}) selected — ready for VQA, captioning, or grounding.`;
+    } else if (modalities.includes("Optical") && modalities.includes("SAR")) {
+      compatibilityStatus.textContent = `Image 1 (${files[0].name}, ${modalities[0]}) + Image 2 (${files[1].name}, ${modalities[1]}) — ready for optical–SAR fusion.`;
     } else {
-      compatibilityStatus.textContent = "2 images selected — ready for Change Detection. Choose Optical + SAR for Sensor Fusion.";
+      compatibilityStatus.textContent = `Image 1 (${files[0].name}, ${modalities[0]}) + Image 2 (${files[1].name}, ${modalities[1]}) — ready for change detection. Choose one Optical and one SAR for fusion.`;
     }
-    if (count > 2) compatibilityStatus.textContent += " The first two selected will be used.";
   }
 
-  imageInput?.addEventListener("change", updateImageCompatibility);
-  [modalityA, modalityB].forEach((select) => select?.addEventListener("change", updateImageCompatibility));
+  function onInputsChanged() {
+    bumpInputRevision();
+    invalidateReport();
+    updateImageCompatibility();
+  }
+
+  [attachButton, uploadButton].forEach((button) => {
+    button?.addEventListener("click", () => imageInput?.click());
+  });
+  imageInput?.addEventListener("change", () => {
+    onInputsChanged();
+    if (selectedFiles().length > MAX_IMAGES) {
+      showToast(`Select at most ${MAX_IMAGES} images. The extra file(s) were not accepted for analysis.`, "error");
+      recordNotification("Too many images selected; analysis blocked until at most two are chosen.", "error");
+    }
+  });
+  [modalityA, modalityB].forEach((select) => select?.addEventListener("change", onInputsChanged));
+  input.addEventListener("input", () => {
+    bumpInputRevision();
+    if (appState.report && input.value.trim() !== appState.report.query) invalidateReport();
+  });
   updateImageCompatibility();
 
   answerClose?.addEventListener("click", () => {
@@ -330,91 +610,187 @@ function wireAskForm() {
   });
   reportDownload?.addEventListener("click", buildReportDownload);
 
+  if (evidenceImage) {
+    evidenceImage.addEventListener("error", () => {
+      if (evidenceImage.hidden || !evidenceImage.getAttribute("src")) return;
+      evidenceImage.hidden = true;
+      evidenceEmpty.textContent = "Visual evidence was returned but could not be displayed in this browser. "
+        + "It is still included in the downloadable report.";
+      evidenceEmpty.hidden = false;
+    });
+    evidenceImage.addEventListener("load", () => {
+      if (evidenceImage.getAttribute("src")) {
+        evidenceImage.hidden = false;
+        evidenceEmpty.hidden = true;
+      }
+    });
+  }
+
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
-    const query = input.value.trim();
-    if (!query) {
+    if (appState.requestInFlight) return;
+    // Snapshot everything being submitted so later typing/selection changes
+    // cannot rewrite what this run (and its report) refers to.
+    const submittedQuery = input.value.trim();
+    const submittedFiles = selectedFiles();
+    const submittedModalities = selectedModalities();
+    const submittedRevision = appState.inputRevision;
+
+    if (!submittedQuery) {
       input.focus();
       showToast("Enter a question to start an analysis.", "warning");
       return;
     }
+    if (submittedFiles.length > MAX_IMAGES) {
+      updateImageCompatibility();
+      announce(`Too many images selected. Select at most ${MAX_IMAGES} images before submitting.`);
+      showToast(`Select at most ${MAX_IMAGES} images before submitting.`, "error");
+      (attachButton || input).focus();
+      return;
+    }
 
-    showAnswer(query, "Analyzing image…");
+    invalidateReport();
+    showAnswer(submittedQuery, "Analyzing image…", "Analysis in progress");
+    announce("Analysis started.");
     const submitButton = form.querySelector("button[type='submit']");
     submitButton.disabled = true;
     form.setAttribute("aria-busy", "true");
+    appState.requestInFlight = true;
 
     try {
       const body = new FormData();
-      body.append("query", query);
-      if (imageInput?.files[0]) body.append("image1", imageInput.files[0]);
-      if (imageInput?.files[1]) body.append("image2", imageInput.files[1]);
-      body.append("modality1", modalityA?.value || appState.preferences.defaultModality);
-      body.append("modality2", modalityB?.value || "Optical");
+      body.append("query", submittedQuery);
+      submittedFiles.forEach((file, index) => body.append(`image${index + 1}`, file));
+      body.append("modality1", submittedModalities[0]);
+      body.append("modality2", submittedModalities[1]);
 
-      const response = await fetch(`${window.VIGYAAN_API_BASE}/api/ask`, { method: "POST", body });
-      const data = await response.json();
-      if (!response.ok) {
-        const message = data.error || "The analysis could not be completed. Check the image and try again.";
-        showAnswer(query, message);
-        saveHistory({ query, task: "request", answer: message, success: false, createdAt: new Date().toISOString() });
-        recordNotification(message, "error");
-        showToast("Analysis needs attention. See the result panel for details.", "error");
-        return;
+      const response = await fetchWithTimeout(
+        `${window.VIGYAAN_API_BASE}/api/ask`,
+        { method: "POST", body },
+        ANALYSIS_TIMEOUT_MS,
+      );
+      const data = await parseApiResponse(response);
+      const trace = data.trace && typeof data.trace === "object" ? data.trace : {};
+      const answer = typeof data.answer === "string" && data.answer ? data.answer : "Analysis completed.";
+      const warnings = collectWarnings(data, trace);
+      const blocked = isBlockedFusion(data, trace);
+      if (blocked && !warnings.some((warning) => /checkpoint/i.test(warning))) {
+        warnings.unshift("Optical–SAR fusion is blocked because its checkpoint is not loaded; no fusion prediction was made.");
       }
 
-      const answer = data.answer || "Analysis completed.";
+      showAnswer(submittedQuery, answer, blocked ? "Result — action needed" : "Answer");
+      renderSummary({
+        task: trace.task_detected,
+        model: trace.model_used,
+        router: routerSummary(trace),
+        warnings,
+        banner: blocked
+          ? "Warning: fusion checkpoint unavailable — this is not a fusion prediction."
+          : warnings.length
+            ? "Completed with warnings — see below."
+            : "",
+        bannerKind: "warning",
+      });
+
       const confidenceDefinition = data.confidence_definition || "No confidence explanation was returned.";
-      const trace = data.trace || {};
-      showAnswer(query, answer);
-      confidenceText.textContent = data.confidence !== null && data.confidence !== undefined
-        ? `${Number(data.confidence).toFixed(3)} — ${confidenceDefinition}`
+      confidenceText.textContent = typeof data.confidence === "number" && Number.isFinite(data.confidence)
+        ? `${data.confidence.toFixed(3)} — ${confidenceDefinition}`
         : `Not reported — ${confidenceDefinition}`;
       confidenceSection.hidden = false;
 
       evidenceSection.hidden = false;
-      if (data.evidence_image) {
-        evidenceImage.src = data.evidence_image;
-        evidenceImage.hidden = false;
+      if (typeof data.evidence_image === "string" && data.evidence_image) {
+        const names = submittedFiles.map((file) => file.name).join(" and ");
+        evidenceImage.alt = `Visual evidence for ${taskLabel(trace.task_detected)}`
+          + (names ? ` from ${names}` : "")
+          + `, answering: ${submittedQuery}`;
         evidenceEmpty.hidden = true;
+        evidenceImage.hidden = false;
+        evidenceImage.src = data.evidence_image;
       } else {
         evidenceImage.hidden = true;
-        evidenceEmpty.textContent = "No visual evidence was returned for this analysis.";
+        evidenceImage.removeAttribute("src");
+        evidenceEmpty.textContent = blocked
+          ? "No visual evidence: fusion did not run because the checkpoint is unavailable."
+          : "No visual evidence was returned for this analysis.";
         evidenceEmpty.hidden = false;
       }
       traceText.textContent = JSON.stringify(trace, null, 2);
       traceWrap.hidden = false;
       traceWrap.open = Boolean(appState.preferences.showTraceByDefault);
 
-      appState.report = {
-        answer,
-        confidence: data.confidence ?? null,
-        confidence_definition: confidenceDefinition,
-        execution_trace: trace,
-      };
-      reportDownload.hidden = false;
+      if (submittedRevision === appState.inputRevision) {
+        appState.report = {
+          generated_at: new Date().toISOString(),
+          query: submittedQuery,
+          inputs: submittedFiles.map((file, index) => ({
+            order: index + 1,
+            filename: file.name,
+            modality: submittedModalities[index],
+          })),
+          response: data,
+        };
+        reportDownload.hidden = false;
+      } else {
+        // Inputs changed mid-flight: do not offer a report that no longer
+        // matches what is on screen.
+        invalidateReport();
+        announce("Analysis finished, but the question or inputs changed during the run, so the report download was cleared. Resubmit to create a matching report.");
+      }
 
       saveHistory({
-        query,
+        query: submittedQuery,
         task: trace.task_detected || "analysis",
-        answer,
-        success: true,
-        confidence: data.confidence ?? null,
+        success: !blocked,
+        confidence: typeof data.confidence === "number" ? data.confidence : null,
         modelUsed: trace.model_used || "Unknown",
         latencyMs: trace.latency_ms ?? null,
         createdAt: new Date().toISOString(),
       });
-      recordNotification(`${taskLabel(trace.task_detected)} completed.`, "success");
-      showToast("Analysis complete.", "success");
-      input.value = "";
+      if (blocked) {
+        recordNotification("Optical–SAR fusion blocked: checkpoint not loaded.", "warning");
+        showToast("Fusion checkpoint unavailable — see the warning in the result panel.", "warning");
+        announce("Analysis finished with a warning: the optical–SAR fusion checkpoint is not loaded, so no fusion prediction was made.");
+      } else if (warnings.length) {
+        recordNotification(`${taskLabel(trace.task_detected)} completed with warnings.`, "warning");
+        showToast("Analysis complete with warnings. See the result summary.", "warning");
+        announce(`Analysis complete with ${warnings.length} warning${warnings.length === 1 ? "" : "s"}.`);
+      } else {
+        recordNotification(`${taskLabel(trace.task_detected)} completed.`, "success");
+        showToast("Analysis complete.", "success");
+        announce("Analysis complete.");
+      }
+      // Only clear the box if it still holds the submitted question; never
+      // erase a newer question typed while the analysis was running.
+      if (input.value.trim() === submittedQuery) input.value = "";
+      focusAnswerPanel();
     } catch (error) {
       console.error("TerraVise request failed:", error);
-      const message = "Couldn't reach the analysis service. Check that FastAPI is running, then retry.";
-      showAnswer(query, message);
-      saveHistory({ query, task: "connection", answer: message, success: false, createdAt: new Date().toISOString() });
-      recordNotification("Could not reach the analysis service.", "error");
-      showToast(message, "error");
+      invalidateReport();
+      const message = error?.message || "The analysis could not be completed. Check the image and try again.";
+      showAnswer(submittedQuery, message, "Analysis could not be completed");
+      renderSummary({
+        task: "request",
+        model: "Not reported",
+        router: "Not reported",
+        warnings: [],
+        banner: error?.code === "timeout"
+          ? "Warning: the request timed out; no result was produced."
+          : "Warning: no result was produced for this submission.",
+        bannerKind: "error",
+      });
+      saveHistory({
+        query: submittedQuery,
+        task: error?.code === "network" || error?.code === "timeout" ? "connection" : "request",
+        success: false,
+        createdAt: new Date().toISOString(),
+      });
+      recordNotification(message, "error");
+      showToast("Analysis needs attention. See the result panel for details.", "error");
+      announce(`Analysis failed. ${message}`);
+      focusAnswerPanel();
     } finally {
+      appState.requestInFlight = false;
       submitButton.disabled = false;
       form.removeAttribute("aria-busy");
     }
@@ -423,6 +799,7 @@ function wireAskForm() {
   document.querySelectorAll("[data-prompt]").forEach((button) => {
     button.addEventListener("click", () => {
       input.value = button.dataset.prompt;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
       input.focus();
       showToast("Prompt added. Attach an image, then submit it.", "info");
     });
@@ -491,12 +868,12 @@ function renderSatellite(parent) {
 }
 
 function renderResearch(parent) {
-  const section = appendViewSection(parent, "Analysis report", "A JSON report contains the answer, confidence definition, and execution trace from the most recent successful analysis in this page.");
+  const section = appendViewSection(parent, "Analysis report", "The JSON report contains the submitted question, the ordered input filenames and modalities, and the complete API response from the most recent analysis in this page. Changing the question or inputs clears it so a stale report is never downloaded.");
   const download = createButton("Download satquery_report.json", "secondary-action", "download-report");
   download.disabled = !appState.report;
   section.append(download);
   if (!appState.report) appendParagraph(section, "Run an analysis in Chat to enable the report download.", "view-empty-state");
-  else appendParagraph(section, `Latest answer: ${appState.report.answer}`, "view-report-summary");
+  else appendParagraph(section, `Latest report: “${appState.report.query}” (${taskLabel(appState.report.response?.trace?.task_detected)}).`, "view-report-summary");
 }
 
 function renderKnowledge(parent) {
@@ -595,7 +972,7 @@ function renderSettings(parent) {
     "showTraceByDefault",
   ));
   section.append(settings);
-  appendParagraph(section, "Saved history includes your question and a short answer summary. Uploaded image contents are not stored in browser history.", "privacy-note");
+  appendParagraph(section, "Saved history includes your question and small run metadata only — not the full answer and not uploaded image contents.", "privacy-note");
 
   const actions = createElement("div", "view-actions");
   const healthButton = createButton("Check backend connection", "secondary-action", "check-health");
@@ -606,10 +983,13 @@ function renderSettings(parent) {
   modalitySelect.addEventListener("change", () => {
     appState.preferences.defaultModality = modalitySelect.value;
     savePreferences();
-    const modalityA = document.getElementById("modality-a");
-    const modalityB = document.getElementById("modality-b");
-    if (modalityA) modalityA.value = modalitySelect.value;
-    if (modalityB) modalityB.value = modalitySelect.value;
+    ["modality-a", "modality-b"].forEach((id) => {
+      const select = document.getElementById(id);
+      if (select && select.value !== modalitySelect.value) {
+        select.value = modalitySelect.value;
+        select.dispatchEvent(new Event("change", { bubbles: true }));
+      }
+    });
     showToast(`Default modality set to ${modalitySelect.value}.`, "success");
   });
 }
@@ -704,6 +1084,7 @@ function wireNav() {
       case "prompt": {
         const input = document.getElementById("ask-input");
         input.value = button.dataset.prompt;
+        input.dispatchEvent(new Event("input", { bubbles: true }));
         showView("chat");
         input.focus();
         showToast("Prompt added. Attach the required image file, then submit it.", "info");
@@ -718,6 +1099,7 @@ function wireNav() {
       case "history-prompt": {
         const input = document.getElementById("ask-input");
         input.value = button.dataset.prompt;
+        input.dispatchEvent(new Event("input", { bubbles: true }));
         showView("chat");
         input.focus();
         showToast("Saved question added. Attach an image before submitting.", "info");

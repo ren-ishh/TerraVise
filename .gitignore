@@ -38,3 +38,10 @@ coverage/
 *.pth
 *.ckpt
 *.onnx
+
+# Local model checkpoint directories (weights/adapters are never committed)
+/models/*
+!/models/.gitkeep
+/models/blip_vqa_rsvqa/
+/models/blip_vqa_lora/
+**/checkpoints/

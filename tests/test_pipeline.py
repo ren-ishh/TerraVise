@@ -69,6 +69,7 @@ def test_model_cache_prefers_local_rsvqa_checkpoint(monkeypatch: pytest.MonkeyPa
     (checkpoint / "model.safetensors").write_bytes(b"mock checkpoint")
     (checkpoint / "val_split.json").write_text("[]", encoding="utf-8")
     monkeypatch.setattr(model_cache, "BLIP_VQA_RSVQA_DIR", checkpoint)
+    monkeypatch.setattr(model_cache, "BLIP_VQA_LORA_DIR", tmp_path / "no-lora")
     monkeypatch.setattr(model_cache, "_active_vqa_model_id", model_cache.BLIP_VQA_BASE_ID)
     calls: list[tuple[str, str, dict[str, Any]]] = []
     _install_mock_blip_loaders(monkeypatch, calls)
@@ -80,7 +81,7 @@ def test_model_cache_prefers_local_rsvqa_checkpoint(monkeypatch: pytest.MonkeyPa
         model_cache.load_blip_models.cache_clear()
 
     vqa_loads = [call for call in calls if call[0] == "vqa"]
-    assert vqa_loads == [("vqa", str(checkpoint), {"local_files_only": True})]
+    assert vqa_loads == [("vqa", str(checkpoint), {"local_files_only": True, "trust_remote_code": False})]
     assert {call[0] for call in calls} == {"processor", "vqa", "caption"}
     assert len(calls) == 3
     assert model_cache.get_active_blip_vqa_model_id() == model_cache.BLIP_VQA_RSVQA_MODEL_ID
@@ -93,6 +94,7 @@ def test_model_cache_falls_back_to_base_when_rsvqa_checkpoint_is_missing(
     from agent.tools import model_cache
 
     monkeypatch.setattr(model_cache, "BLIP_VQA_RSVQA_DIR", tmp_path / "not-installed")
+    monkeypatch.setattr(model_cache, "BLIP_VQA_LORA_DIR", tmp_path / "no-lora")
     monkeypatch.setattr(model_cache, "_active_vqa_model_id", "stale-model-id")
     calls: list[tuple[str, str, dict[str, Any]]] = []
     _install_mock_blip_loaders(monkeypatch, calls)
@@ -103,7 +105,7 @@ def test_model_cache_falls_back_to_base_when_rsvqa_checkpoint_is_missing(
         model_cache.load_blip_models.cache_clear()
 
     assert [call for call in calls if call[0] == "vqa"] == [
-        ("vqa", model_cache.BLIP_VQA_BASE_ID, {})
+        ("vqa", model_cache.BLIP_VQA_BASE_ID, {"trust_remote_code": False})
     ]
     assert model_cache.get_active_blip_vqa_model_id() == model_cache.BLIP_VQA_BASE_ID
 

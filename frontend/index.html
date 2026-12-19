@@ -4,7 +4,7 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>TerraVise — Satellite Imagery Intelligence</title>
-<link rel="stylesheet" href="style.css?v=20261214a" />
+<link rel="stylesheet" href="style.css?v=20261220a" />
 <link rel="stylesheet" href="intro.css" />
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%20100%20100'%3E%3Ctext%20y='.9em'%20font-size='90'%3E%F0%9F%9B%B0%EF%B8%8F%3C/text%3E%3C/svg%3E" />
 </head>
@@ -294,18 +294,32 @@
                 <input
                   id="ask-input"
                   type="text"
-                  placeholder="Ask TerraVise anything about our planet..."
+                  placeholder="Ask about an uploaded satellite image…"
                   autocomplete="off"
-                  aria-label="Ask TerraVise anything about our planet"
+                  aria-label="Question about the uploaded satellite image"
+                  aria-describedby="compatibility-status"
                 />
-                <label class="attach-btn" for="ask-images" title="Add image(s)" aria-label="Add image(s)">
+                <button class="attach-btn" id="attach-images-btn" type="button" title="Add image(s)" aria-label="Add image(s): upload one image, or two for change detection or optical–SAR fusion" aria-controls="ask-images" aria-describedby="compatibility-status">
                   <svg viewBox="0 0 24 24" aria-hidden="true">
                     <path d="M8.5 12.5 13 8a3.5 3.5 0 0 1 5 5l-6.4 6.4a5 5 0 0 1-7.1-7.1l6.6-6.6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
                   </svg>
-                </label>
+                </button>
                 <button type="submit" class="search-submit" aria-label="Ask">›</button>
               </form>
-              <input id="ask-images" class="file-input" type="file" accept=".tif,.tiff,.png,.jpg,.jpeg" multiple />
+              <input id="ask-images" class="file-input" type="file" accept=".tif,.tiff,.png,.jpg,.jpeg" multiple tabindex="-1" aria-label="Upload one satellite image, or two for change detection or optical–SAR fusion" aria-describedby="compatibility-status" />
+
+              <div class="upload-status" id="upload-status">
+                <p class="compatibility-status" id="compatibility-status" role="status" aria-live="polite">Select an image to see compatible analyses.</p>
+                <ol class="selected-files" id="selected-files" aria-label="Selected images in upload order" hidden></ol>
+                <div class="modality-controls" id="modality-controls" hidden>
+                  <label><span id="modality-a-label">Image 1 modality</span>
+                    <select id="modality-a" aria-labelledby="modality-a-label"><option>Optical</option><option>SAR</option></select>
+                  </label>
+                  <label id="modality-b-field"><span id="modality-b-label">Image 2 modality</span>
+                    <select id="modality-b" aria-labelledby="modality-b-label"><option>Optical</option><option>SAR</option></select>
+                  </label>
+                </div>
+              </div>
 
               <div class="category-row" aria-label="Suggested topics">
                 <button class="category-pill" type="button" data-prompt="What weather-related patterns are visible in this satellite image?">Climate &amp; Weather</button>
@@ -324,16 +338,8 @@
                   <span class="tools-chevron" aria-hidden="true">⌄</span>
                 </summary>
                 <div class="upload-toolbar">
-                  <label class="upload-button" for="ask-images">＋ Add image(s)</label>
-                  <div class="modality-controls" id="modality-controls" hidden>
-                    <label>Image 1
-                      <select id="modality-a"><option>Optical</option><option>SAR</option></select>
-                    </label>
-                    <label>Image 2
-                      <select id="modality-b"><option>Optical</option><option>SAR</option></select>
-                    </label>
-                  </div>
-                  <p class="compatibility-status" id="compatibility-status" role="status" aria-live="polite">Select an image to see compatible analyses.</p>
+                  <button class="upload-button" id="upload-images-btn" type="button" aria-controls="ask-images" aria-describedby="compatibility-status">＋ Add image(s)</button>
+                  <p class="upload-hint">Choose 1 image for VQA, captioning, or grounding, or exactly 2 for change detection or optical–SAR fusion. Set each selected image’s modality in the status area above; order matters and is shown there.</p>
                 </div>
               </details>
             </section>
@@ -394,9 +400,16 @@
         <div class="app-toast" id="app-toast" role="status" aria-live="polite" hidden></div>
 
         <!-- Answer panel stays hidden until a query is submitted. -->
-        <div class="ask-answer" id="ask-answer" hidden>
+        <div class="ask-answer" id="ask-answer" role="region" aria-labelledby="ask-answer-heading" tabindex="-1" hidden>
           <button class="ask-answer-close" id="ask-answer-close" type="button" aria-label="Close">✕</button>
           <p class="ask-answer-question" id="ask-answer-question"></p>
+          <p class="sr-only" id="ask-live-status" role="status" aria-live="polite"></p>
+          <section class="ask-answer-section ask-result-summary" id="ask-result-summary" aria-labelledby="ask-result-summary-heading" hidden>
+            <h3 id="ask-result-summary-heading">Result summary</h3>
+            <p class="ask-result-banner" id="ask-result-banner" hidden></p>
+            <dl class="ask-summary-list" id="ask-summary-list"></dl>
+            <ul class="ask-warning-list" id="ask-warning-list" aria-label="Warnings" hidden></ul>
+          </section>
           <section class="ask-answer-section" aria-labelledby="ask-answer-heading">
             <h3 id="ask-answer-heading">Answer</h3>
             <p class="ask-answer-text" id="ask-answer-text"></p>
@@ -407,21 +420,21 @@
           </section>
           <section class="ask-answer-section" id="ask-evidence-section" aria-labelledby="ask-evidence-heading" hidden>
             <h3 id="ask-evidence-heading">Visual Evidence</h3>
-            <img class="ask-answer-evidence" id="ask-answer-evidence" alt="Visual evidence generated from the satellite image" hidden />
+            <img class="ask-answer-evidence" id="ask-answer-evidence" alt="Visual evidence returned for this analysis" hidden />
             <p class="ask-answer-detail" id="ask-evidence-empty" hidden></p>
           </section>
           <details class="ask-answer-trace-wrap" id="ask-answer-trace-wrap" hidden>
             <summary>Execution Trace</summary>
             <pre class="ask-answer-trace" id="ask-answer-trace"></pre>
           </details>
-          <button class="report-download" id="ask-report-download" type="button" hidden>Download Report (satquery_report.json)</button>
+          <button class="report-download" id="ask-report-download" type="button" hidden>Download complete report (satquery_report.json)</button>
         </div>
 
       </section>
     </main>
   </div>
 
-  <script src="script.js?v=20261214a"></script>
+  <script src="script.js?v=20261220a"></script>
   <script src="intro.js"></script>
 </body>
 </html>

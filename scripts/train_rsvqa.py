@@ -111,7 +111,7 @@ def _load_rsvqa_splits(
         loaded = load_from_disk(str(dataset_dir))
         source_desc = f"local:{_report_path(dataset_dir)}"
     else:
-        loaded = load_dataset(hf_dataset)
+        loaded = load_dataset(hf_dataset, trust_remote_code=False)
         source_desc = f"hf:{hf_dataset}"
 
     if isinstance(loaded, DatasetDict):
@@ -665,8 +665,8 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
     val_split_path.write_text(json.dumps(split_meta, indent=2), encoding="utf-8")
     print(f"Saved held-out validation split metadata to {val_split_path}")
 
-    processor = AutoProcessor.from_pretrained(args.model_name)
-    model = BlipForQuestionAnswering.from_pretrained(args.model_name)
+    processor = AutoProcessor.from_pretrained(args.model_name, trust_remote_code=False)
+    model = BlipForQuestionAnswering.from_pretrained(args.model_name, trust_remote_code=False)
     vision_params, text_params, trainable_params, total_params = _configure_trainable_layers(
         model, args.unfreeze_vision_layers
     )

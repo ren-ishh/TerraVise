@@ -13,7 +13,7 @@ git pull origin main
 # Required for live Optical-SAR fusion (never commit this file)
 ls -lh models/optical_sar_fusion.pt
 
-# Optional dedicated optical inputs; temporary fallbacks are listed below
+# Dedicated optical inputs (optical_01.jpg-optical_03.jpg; provenance not recorded)
 ls samples/optical/
 
 pytest -q -m "not integration"
@@ -22,7 +22,7 @@ uvicorn backend.main:app --port 4000
 
 Open <http://localhost:4000>.
 
-If `models/optical_sar_fusion.pt` is missing, the fusion route must be shown as an honest setup/blocked state, not as a working prediction. If `samples/optical/` is empty, use `samples/optical_sar_pair/pair_01_optical.png` or `samples/change_pair/pair_01_before.png` for the single-image routes.
+If `models/optical_sar_fusion.pt` is missing, the fusion route must be shown as an honest setup/blocked state, not as a working prediction. `samples/optical/` is populated (`optical_01.jpg`–`optical_03.jpg`, ~11–12 MB each, provenance not recorded in the manifest). If a smaller/faster input is needed, `samples/optical_sar_pair/pair_01_optical.png` or `samples/change_pair/pair_01_before.png` also work for the single-image routes.
 
 ## 0:00–0:20 — Opening
 
@@ -33,8 +33,8 @@ Show the UI and the route selector/result panel. Keep the intro under 20 seconds
 ## 0:20–0:50 — VQA
 
 - Upload a single optical image:
-  - preferred: `samples/optical/<clean_optical>.png`
-  - temporary fallback: `samples/optical_sar_pair/pair_01_optical.png` or `samples/change_pair/pair_01_before.png`
+  - preferred: `samples/optical/optical_01.jpg`
+  - smaller fallback: `samples/optical_sar_pair/pair_01_optical.png` or `samples/change_pair/pair_01_before.png`
 - Prompt: **“What is visible in this image?”**
 - Verify:
   - Answer text renders.
@@ -49,9 +49,9 @@ Show the UI and the route selector/result panel. Keep the intro under 20 seconds
 - Prompt: **“Describe this satellite image.”**
 - Verify:
   - Caption and evidence image render.
-  - Confidence displays as **“Not reported — …”** until Member 2 adds token-softmax confidence.
+  - Numeric confidence renders: mean token-softmax probability across generated caption tokens.
   - Trace shows `task_detected: captioning`.
-- Judge Q&A: “Why is there no score?” → “Captioning currently returns `None` rather than inventing a calibrated confidence; the UI handles it explicitly.”
+- Say: “That score is token-level generation likelihood, not semantic caption accuracy.”
 
 ## 1:20–2:00 — Grounding
 
@@ -84,11 +84,7 @@ Show the UI and the route selector/result panel. Keep the intro under 20 seconds
   - `samples/optical_sar_pair/pair_01_sar.png`
 - Set modalities: **Optical** and **SAR**.
 - Prompt: **“Fuse these optical and SAR images.”**
-- With the real checkpoint loaded, verify the probability bar chart and trace. The saved pair_01 reference output in `evaluation/benchmark_metrics.json` is:
-  - Land principally occupied by agriculture, with significant areas of natural vegetation: **94.0%**
-  - Complex cultivation patterns: **80.1%**
-  - Pastures: **52.0%**
-  - Confidence: **0.9399**
+- With the real checkpoint loaded, verify the probability bar chart, the predicted class list, and the trace. There is **no saved pair_01 reference output** to quote (`demo_optical_sar_checks` in `evaluation/benchmark_metrics.json` is empty), so read the live values off the screen and do not present pre-recorded percentages for this pair. The manifest ground-truth labels for pair_01 are listed in `samples/samples_manifest.json` if a judge asks.
 - Without the checkpoint, verify the explicit setup/blocked message with `confidence = 0.0`, no chart, and no fabricated prediction.
 
 ## 3:45–4:30 — Trace and report export
@@ -107,7 +103,7 @@ Show the UI and the route selector/result panel. Keep the intro under 20 seconds
 
 ## 4:30–5:00 — Limitations and close
 
-> “We keep claims tied to saved evidence in `evaluation/`. BigEarthNet and RSVQA-LR results are real; VRSBench and CDVQA remain Pending because their image files are not present. Fusion weights live in Drive, not Git. GeoTIFF handling is a preview/CLIP preprocessing path, not radiometric calibration.”
+> “We keep claims tied to saved evidence in `evaluation/`. All four benchmarks have real saved runs, with caveats: CDVQA is 200 questions over only 5 image pairs with a CLIP hybrid, and VRSBench used the base BLIP-VQA model. Fusion weights live in Drive, not Git. GeoTIFF handling is a preview/CLIP preprocessing path, not radiometric calibration.”
 
 ## Likely judge Q&A
 
@@ -121,11 +117,11 @@ Show the UI and the route selector/result panel. Keep the intro under 20 seconds
 
 ### “Are the benchmark numbers real?”
 
-> “Yes, they come from committed artifacts in `evaluation/`. VRSBench and CDVQA are explicitly marked Pending until their held-out runs are saved.”
+> “Yes, they come from committed artifacts in `evaluation/`. CDVQA (35.00%) is 200 questions over only 5 image pairs with a CLIP feature-difference/zero-shot hybrid, and VRSBench (41.63% exact) used the base BLIP-VQA model — we quote both with those caveats rather than as full-split adapted-model scores.”
 
-### “Why does captioning not show a percentage?”
+### “What does the captioning percentage mean?”
 
-> “Captioning currently reports `None` with an explicit definition rather than inventing a calibrated score. The UI renders `Not reported`.”
+> “It is the mean softmax probability of the generated caption tokens — generation likelihood, not semantic caption accuracy. Every tool defines its own confidence; see the per-tool table in the README.”
 
 ### “What is the confidence for change detection?”
 
@@ -134,7 +130,7 @@ Show the UI and the route selector/result panel. Keep the intro under 20 seconds
 ## Failure fallbacks
 
 - **Fusion checkpoint missing:** show the blocked/setup response and the `evaluation/README.md` provenance; do not claim live fusion.
-- **Optical samples missing:** use the documented temporary fallback images for VQA/captioning/grounding.
+- **Optical sample too large/slow:** `samples/optical/*.jpg` are ~11–12 MB each; switch to the documented smaller fallback images for VQA/captioning/grounding.
 - **Hugging Face model unavailable:** show the clean dependency/setup error; run the offline test suite instead of improvising.
 - **Change caption looks wrong:** acknowledge the documented aerial-caption limitation and point to the heatmap and numeric signal.
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from functools import lru_cache
+import math
 from io import BytesIO
 from pathlib import Path
 from typing import Any, Sequence
@@ -47,6 +48,253 @@ BIGEARTHNET_19_CLASSES: tuple[str, ...] = (
     "Transitional woodland, shrub",
     "Urban fabric",
 )
+
+
+
+# Only CLIP checkpoints whose vision architecture this code is known to
+# construct may be named by a fusion checkpoint. A checkpoint must never be
+# able to point the loader at an arbitrary local path or remote repository.
+ALLOWED_CLIP_MODEL_IDS = frozenset(
+    {
+        DEFAULT_CLIP_MODEL_ID,
+        "openai/clip-vit-base-patch16",
+        "openai/clip-vit-large-patch14",
+    }
+)
+_FUSION_CHECKPOINT_KEYS = frozenset(
+    {
+        "model_state_dict",
+        "clip_model_name",
+        "clip_vision_config",
+        "class_names",
+        "hidden_dim",
+        "dropout",
+        "threshold",
+        "metrics",
+        "training_config",
+    }
+)
+_CLIP_VISION_CONFIG_KEYS = frozenset(
+    {
+        "_attn_implementation",
+        "_attn_implementation_autoset",
+        "_name_or_path",
+        "architectures",
+        "attention_dropout",
+        "dtype",
+        "hidden_act",
+        "hidden_size",
+        "image_size",
+        "initializer_factor",
+        "initializer_range",
+        "intermediate_size",
+        "layer_norm_eps",
+        "model_type",
+        "num_attention_heads",
+        "num_channels",
+        "num_hidden_layers",
+        "patch_size",
+        "projection_dim",
+        "torch_dtype",
+        "transformers_version",
+    }
+)
+
+
+def _checkpoint_number(value: Any, name: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"Fusion checkpoint {name} must be a number.")
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError(f"Fusion checkpoint {name} must be finite.")
+    return number
+
+
+def _validate_json_like(value: Any, name: str, *, depth: int = 0) -> None:
+    """Bound optional checkpoint metadata to plain JSON-like values."""
+    if depth > 8:
+        raise ValueError(f"Fusion checkpoint {name} is nested too deeply.")
+    if value is None or isinstance(value, (str, bool)):
+        if isinstance(value, str) and len(value) > 4096:
+            raise ValueError(f"Fusion checkpoint {name} contains an over-long string.")
+        return
+    if isinstance(value, (int, float)):
+        _checkpoint_number(value, name)
+        return
+    if isinstance(value, (list, tuple)):
+        if len(value) > 10000:
+            raise ValueError(f"Fusion checkpoint {name} is too large.")
+        for item in value:
+            _validate_json_like(item, name, depth=depth + 1)
+        return
+    if isinstance(value, dict):
+        if len(value) > 1000:
+            raise ValueError(f"Fusion checkpoint {name} is too large.")
+        for key, item in value.items():
+            if not isinstance(key, str) or len(key) > 256:
+                raise ValueError(f"Fusion checkpoint {name} has an invalid key.")
+            _validate_json_like(item, name, depth=depth + 1)
+        return
+    raise ValueError(f"Fusion checkpoint {name} contains a non-plain value.")
+
+
+def _validate_clip_vision_config(value: Any) -> dict[str, Any] | None:
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise ValueError("Fusion checkpoint clip_vision_config must be a mapping or null.")
+    unknown = set(value) - _CLIP_VISION_CONFIG_KEYS
+    if unknown:
+        raise ValueError(
+            f"Fusion checkpoint clip_vision_config has unsupported keys: {sorted(unknown)}."
+        )
+    config = dict(value)
+    name_or_path = config.pop("_name_or_path", None)
+    if name_or_path not in (None, "") and name_or_path not in ALLOWED_CLIP_MODEL_IDS:
+        raise ValueError("Fusion checkpoint clip_vision_config names a disallowed model.")
+    # Metadata that can steer model construction/loading is not needed to
+    # rebuild the vision encoder from its dimensional config.
+    attn_implementation = config.pop("_attn_implementation", None)
+    if attn_implementation not in (None, "eager", "sdpa", "flash_attention_2"):
+        raise ValueError("Fusion checkpoint clip_vision_config has an unsupported attention implementation.")
+    for key in ("architectures", "dtype", "torch_dtype", "transformers_version"):
+        config.pop(key, None)
+    if "attention_dropout" in config:
+        attention_dropout = _checkpoint_number(
+            config["attention_dropout"], "clip_vision_config.attention_dropout"
+        )
+        if not 0.0 <= attention_dropout <= 0.9:
+            raise ValueError("Fusion checkpoint clip_vision_config attention_dropout is out of range.")
+    if config.get("model_type") not in (None, "clip_vision_model"):
+        raise ValueError("Fusion checkpoint clip_vision_config is not a CLIP vision config.")
+    if config.get("hidden_act") not in (None, "gelu", "quick_gelu", "relu", "silu"):
+        raise ValueError("Fusion checkpoint clip_vision_config has an unsupported activation.")
+
+    positive_int_limits = {
+        "hidden_size": 4096,
+        "image_size": 1024,
+        "intermediate_size": 16384,
+        "num_attention_heads": 64,
+        "num_channels": 16,
+        "num_hidden_layers": 64,
+        "patch_size": 256,
+        "projection_dim": 4096,
+    }
+    for key, limit in positive_int_limits.items():
+        if key in config:
+            item = config[key]
+            if isinstance(item, bool) or not isinstance(item, int) or not 1 <= item <= limit:
+                raise ValueError(f"Fusion checkpoint clip_vision_config {key} is out of range.")
+    if (
+        "hidden_size" in config
+        and "num_attention_heads" in config
+        and config["hidden_size"] % config["num_attention_heads"] != 0
+    ):
+        raise ValueError(
+            "Fusion checkpoint clip_vision_config hidden_size must divide by num_attention_heads."
+        )
+    for key in ("initializer_factor", "initializer_range", "layer_norm_eps"):
+        if key in config:
+            number = _checkpoint_number(config[key], f"clip_vision_config.{key}")
+            if not 0.0 < number <= 10.0:
+                raise ValueError(f"Fusion checkpoint clip_vision_config {key} is out of range.")
+    if "_attn_implementation_autoset" in config and not isinstance(
+        config["_attn_implementation_autoset"], bool
+    ):
+        raise ValueError("Fusion checkpoint clip_vision_config has an invalid flag.")
+    return config
+
+
+def validate_fusion_checkpoint(checkpoint: Any) -> dict[str, Any]:
+    """Validate and normalise an Optical-SAR fusion checkpoint mapping.
+
+    Loading uses ``weights_only=True`` first; this schema/allowlist check is
+    the second line of defence before any value can steer model construction.
+    """
+    if not isinstance(checkpoint, dict):
+        raise ValueError("Fusion checkpoint must be a mapping.")
+    unknown = set(checkpoint) - _FUSION_CHECKPOINT_KEYS
+    if unknown:
+        raise ValueError(f"Fusion checkpoint has unsupported keys: {sorted(unknown)}.")
+    if "model_state_dict" not in checkpoint:
+        raise ValueError("Fusion checkpoint is missing model_state_dict.")
+
+    state_dict = checkpoint["model_state_dict"]
+    if not isinstance(state_dict, dict) or not state_dict:
+        raise ValueError("Fusion checkpoint model_state_dict must be a non-empty mapping.")
+    if len(state_dict) > 10000:
+        raise ValueError("Fusion checkpoint model_state_dict is too large.")
+    for key, value in state_dict.items():
+        if (
+            not isinstance(key, str)
+            or len(key) > 512
+            or ".." in key
+            or not key.startswith(("optical_encoder.", "sar_encoder.", "classifier."))
+        ):
+            raise ValueError(f"Fusion checkpoint has an unsupported state-dict key: {key!r}.")
+        # weights_only loading yields real tensors; shape/dtype checks also
+        # let offline tests validate the schema without torch installed.
+        if not hasattr(value, "shape") or not hasattr(value, "dtype"):
+            raise ValueError(f"Fusion checkpoint state-dict value {key!r} is not a tensor.")
+
+    raw_class_names = checkpoint.get("class_names") or BIGEARTHNET_19_CLASSES
+    if isinstance(raw_class_names, (str, bytes)) or not isinstance(
+        raw_class_names, (list, tuple)
+    ):
+        raise ValueError("Fusion checkpoint class_names must be a list of strings.")
+    class_names = [str(name).strip() for name in raw_class_names]
+    if (
+        not 1 <= len(class_names) <= 128
+        or any(not name or len(name) > 256 for name in class_names)
+        or len(set(class_names)) != len(class_names)
+    ):
+        raise ValueError("Fusion checkpoint class_names are invalid.")
+
+    clip_model_id = str(checkpoint.get("clip_model_name") or DEFAULT_CLIP_MODEL_ID)
+    if clip_model_id not in ALLOWED_CLIP_MODEL_IDS:
+        raise ValueError(f"Fusion checkpoint names a disallowed CLIP model: {clip_model_id!r}.")
+
+    hidden_dim = checkpoint.get("hidden_dim", 512)
+    if isinstance(hidden_dim, bool) or not isinstance(hidden_dim, int) or not 2 <= hidden_dim <= 4096:
+        raise ValueError("Fusion checkpoint hidden_dim is out of range.")
+    dropout = _checkpoint_number(checkpoint.get("dropout", 0.2), "dropout")
+    if not 0.0 <= dropout <= 0.9:
+        raise ValueError("Fusion checkpoint dropout is out of range.")
+    threshold = _checkpoint_number(checkpoint.get("threshold", 0.5), "threshold")
+    if not 0.0 <= threshold <= 1.0:
+        raise ValueError("Fusion checkpoint threshold is out of range.")
+
+    for key in ("metrics", "training_config"):
+        if key in checkpoint and checkpoint[key] is not None:
+            if not isinstance(checkpoint[key], dict):
+                raise ValueError(f"Fusion checkpoint {key} must be a mapping.")
+            _validate_json_like(checkpoint[key], key)
+
+    return {
+        "model_state_dict": state_dict,
+        "class_names": class_names,
+        "clip_model_name": clip_model_id,
+        "clip_vision_config": _validate_clip_vision_config(
+            checkpoint.get("clip_vision_config")
+        ),
+        "hidden_dim": hidden_dim,
+        "dropout": dropout,
+        "threshold": threshold,
+        "metrics": checkpoint.get("metrics") or {},
+        "training_config": checkpoint.get("training_config") or {},
+    }
+
+
+def load_fusion_checkpoint(checkpoint_path: str | Path) -> dict[str, Any]:
+    """Load a fusion checkpoint with pickle code execution disabled."""
+    if torch is None:
+        raise ImportError("PyTorch is required to load the optical-SAR fusion checkpoint.")
+    checkpoint = torch.load(
+        str(checkpoint_path),
+        map_location="cpu",
+        weights_only=True,
+    )
+    return validate_fusion_checkpoint(checkpoint)
 
 
 def _resolve_pair(
@@ -191,6 +439,7 @@ def run_change_detection(
         "evidence_image": evidence_image,
         "confidence": confidence,
         "confidence_definition": confidence_definition,
+        "status": "completed",
     }
 
 
@@ -268,13 +517,13 @@ def _load_fusion_bundle(
 ) -> tuple[Any, list[str], float, str]:
     """Load and cache the trained OpticalSARFusion model and metadata."""
     del mtime_ns  # Used strictly to invalidate cache when checkpoint file is updated.
-    checkpoint = torch.load(checkpoint_str, map_location="cpu", weights_only=False)
-    class_names = list(checkpoint.get("class_names") or BIGEARTHNET_19_CLASSES)
-    clip_model_id = str(checkpoint.get("clip_model_name") or DEFAULT_CLIP_MODEL_ID)
-    hidden_dim = int(checkpoint.get("hidden_dim", 512))
-    dropout = float(checkpoint.get("dropout", 0.2))
-    threshold = float(checkpoint.get("threshold", 0.5))
-    vision_cfg_dict = checkpoint.get("clip_vision_config")
+    checkpoint = load_fusion_checkpoint(checkpoint_str)
+    class_names = checkpoint["class_names"]
+    clip_model_id = checkpoint["clip_model_name"]
+    hidden_dim = checkpoint["hidden_dim"]
+    dropout = checkpoint["dropout"]
+    threshold = checkpoint["threshold"]
+    vision_cfg_dict = checkpoint["clip_vision_config"]
 
     if isinstance(vision_cfg_dict, dict):
         from transformers import CLIPVisionConfig, CLIPVisionModelWithProjection
@@ -412,6 +661,9 @@ def run_optical_sar_fusion(
             "confidence_definition": (
                 "0.0 because models/optical_sar_fusion.pt is missing and no inference was executed."
             ),
+            "status": "blocked",
+            "blocked_reason": "fusion_checkpoint_missing",
+            "model_used": None,
         }
 
     if torch is None:
@@ -471,6 +723,13 @@ def run_optical_sar_fusion(
         "evidence_image": evidence_image,
         "confidence": confidence,
         "confidence_definition": confidence_definition,
+        "status": "completed",
+        "model_used": "BigEarthNet optical-SAR fusion checkpoint",
+        "predictions": [
+            {"label": name, "probability": prob}
+            for name, prob in zip(sorted_names, sorted_probs)
+        ],
+        "threshold": threshold,
     }
 
 
