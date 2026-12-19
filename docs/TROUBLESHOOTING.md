@@ -11,7 +11,7 @@ how the pieces fit together.
 | Problem | Likely cause | Fix |
 | --- | --- | --- |
 | `ModuleNotFoundError` on startup (fastapi, uvicorn, rasterio…) | Only part of the requirements installed, or wrong virtualenv active | Activate `.venv`, then `pip install -r requirements.txt` (and `requirements-test.txt` for tests). |
-| API returns 503 "AI dependencies are not installed" | `requirements-ai.txt` not installed; the lightweight install only validates/routes | `pip install -r requirements-ai.txt` (large: torch, transformers, sentence-transformers). Restart uvicorn afterwards. |
+| API returns 503 "AI dependencies are not available on the server" | `requirements-ai.txt` not installed; the lightweight install only validates/routes | `pip install -r requirements-ai.txt` (large: torch, transformers, sentence-transformers). Restart uvicorn afterwards. |
 | First model request hangs or fails with a download/`OSError` from `from_pretrained` | No network access, or Hugging Face checkpoint not yet cached | BLIP, CLIP, and MiniLM download on first use. Connect to the network once and retry; check the exact model ID if the error names one (`Salesforce/blip-vqa-base`, `Salesforce/blip-image-captioning-base`, `openai/clip-vit-base-patch32`, `sentence-transformers/all-MiniLM-L6-v2`). |
 | Port 4000 already in use | A previous uvicorn is still running | Stop it, or start on another port: `uvicorn backend.main:app --port 4001` and open that port instead. |
 | Frontend loads but requests fail | Opening `frontend/index.html` as a file instead of through the API server | Always open <http://localhost:4000> so the page and `/api/ask` share an origin. |

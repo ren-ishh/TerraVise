@@ -3,60 +3,72 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>TerraVise — Satellite Imagery Intelligence</title>
-<meta name="description" content="TerraVise (SatQuery AI) answers questions about uploaded satellite imagery: visual question answering, captioning, zero-shot grounding, change detection, and optical–SAR fusion, served by a local FastAPI app." />
-<meta name="theme-color" content="#050b16" />
-<meta name="color-scheme" content="dark" />
+<title>TerraVise — Satellite Imagery Analysis</title>
+<meta name="description" content="TerraVise (SatQuery) answers questions about uploaded satellite imagery: visual question answering, captioning, zero-shot grounding, change detection, and optical–SAR fusion, served by a local FastAPI app. Results show per-tool confidence and visual evidence." />
+<meta name="theme-color" content="#151b18" />
+<meta name="color-scheme" content="light" />
 <meta property="og:type" content="website" />
 <meta property="og:site_name" content="TerraVise" />
-<meta property="og:title" content="TerraVise — Satellite Imagery Intelligence" />
+<meta property="og:title" content="TerraVise — Satellite Imagery Analysis" />
 <meta property="og:description" content="Ask questions about uploaded satellite imagery: VQA, captioning, grounding, change detection, and optical–SAR fusion." />
 <meta name="twitter:card" content="summary" />
-<link rel="stylesheet" href="style.css?v=20261220b" />
-<link rel="stylesheet" href="intro.css?v=20261220b" />
-<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2064%2064'%3E%3Crect%20width='64'%20height='64'%20rx='14'%20fill='%23050b16'/%3E%3Ccircle%20cx='32'%20cy='34'%20r='13'%20fill='none'%20stroke='%237dd3fc'%20stroke-width='4'/%3E%3Cellipse%20cx='32'%20cy='34'%20rx='26'%20ry='10'%20fill='none'%20stroke='%232dd4bf'%20stroke-width='3.5'%20transform='rotate(-18%2032%2034)'/%3E%3Ccircle%20cx='53'%20cy='22'%20r='4'%20fill='%23ffffff'/%3E%3C/svg%3E" />
+<link rel="stylesheet" href="style.css?v=20261220c" />
+<link rel="stylesheet" href="intro.css?v=20261220c" />
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2064%2064'%3E%3Crect%20width='64'%20height='64'%20fill='%23151b18'/%3E%3Cpath%20d='M14%2014h36v36H14z'%20fill='none'%20stroke='%23f2efe6'%20stroke-width='3'/%3E%3Cpath%20d='M32%208v48M8%2032h48'%20stroke='%232e8b7d'%20stroke-width='3'/%3E%3Ccircle%20cx='32'%20cy='32'%20r='6'%20fill='%23c98f2d'/%3E%3C/svg%3E" />
 </head>
 <body>
   <a class="skip-link" href="#main-content">Skip to main content</a>
-  <!-- Full-Screen Space Intro -->
+  <!-- Intro plate: survey-grid title sheet (kept; re-art-directed) -->
   <section id="teravise-intro" class="intro-overlay" role="region" aria-label="TerraVise introduction">
-    <!-- Pure Deep Space Starfield & Drifting Asteroids Canvas (No Corner Color Glows) -->
+    <!-- Canvas kept for the choreography; CSS dims it to faint survey points over the graticule. -->
     <canvas id="space-canvas" class="space-canvas" aria-hidden="true"></canvas>
 
-    <!-- Subtle Shaded Satellite Silhouette (Upper-Right, Opacity 0.15) -->
+    <!-- Flat satellite silhouette, upper right, low opacity -->
     <div class="satellite-wrap" aria-hidden="true">
       <svg class="satellite-svg" viewBox="0 0 220 110" fill="none" xmlns="http://www.w3.org/2000/svg">
         <defs>
           <linearGradient id="satBodyGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-            <stop offset="0%" stop-color="#c8e6ff" stop-opacity="0.9" />
-            <stop offset="55%" stop-color="#6084a8" stop-opacity="0.7" />
-            <stop offset="100%" stop-color="#172436" stop-opacity="0.9" />
+            <stop offset="0%" stop-color="#d8d3c8" stop-opacity="0.9" />
+            <stop offset="55%" stop-color="#5d6a61" stop-opacity="0.7" />
+            <stop offset="100%" stop-color="#232b27" stop-opacity="0.9" />
           </linearGradient>
           <linearGradient id="satWingGrad" x1="0%" y1="0%" x2="100%" y2="0%">
-            <stop offset="0%" stop-color="#1b2d47" />
-            <stop offset="50%" stop-color="#4e78a0" />
-            <stop offset="100%" stop-color="#132136" />
+            <stop offset="0%" stop-color="#232b27" />
+            <stop offset="50%" stop-color="#46534b" />
+            <stop offset="100%" stop-color="#1b2320" />
           </linearGradient>
         </defs>
         <g transform="rotate(-14 110 55)">
-          <rect x="14" y="37" width="66" height="28" rx="2" fill="url(#satWingGrad)" stroke="#7fb3d5" stroke-opacity="0.45" stroke-width="1" />
-          <line x1="36" y1="37" x2="36" y2="65" stroke="#0c1524" stroke-width="1" />
-          <line x1="58" y1="37" x2="58" y2="65" stroke="#0c1524" stroke-width="1" />
-          <line x1="14" y1="51" x2="80" y2="51" stroke="#0c1524" stroke-width="1" />
-          <rect x="80" y="48" width="12" height="6" fill="#6b8aad" />
-          <rect x="92" y="34" width="36" height="34" rx="4" fill="url(#satBodyGrad)" stroke="#9ecae8" stroke-opacity="0.5" stroke-width="1" />
-          <rect x="100" y="42" width="20" height="18" rx="2" fill="#1b2c44" stroke="#6ea8d6" stroke-opacity="0.4" stroke-width="0.8" />
-          <path d="M104 68 L116 68 L112 78 L108 78 Z" fill="#5e7f9e" />
-          <path d="M97 82 Q110 73 123 82" stroke="#9fcbe8" stroke-width="1.5" fill="none" />
-          <line x1="110" y1="78" x2="110" y2="87" stroke="#9fcbe8" stroke-width="1.2" />
-          <rect x="128" y="48" width="12" height="6" fill="#6b8aad" />
-          <rect x="140" y="37" width="66" height="28" rx="2" fill="url(#satWingGrad)" stroke="#7fb3d5" stroke-opacity="0.45" stroke-width="1" />
-          <line x1="162" y1="37" x2="162" y2="65" stroke="#0c1524" stroke-width="1" />
-          <line x1="184" y1="37" x2="184" y2="65" stroke="#0c1524" stroke-width="1" />
-          <line x1="140" y1="51" x2="206" y2="51" stroke="#0c1524" stroke-width="1" />
-          <circle cx="110" cy="30" r="2.2" fill="#7dd3fc" opacity="0.8" />
+          <rect x="14" y="37" width="66" height="28" rx="2" fill="url(#satWingGrad)" stroke="#8a968c" stroke-opacity="0.45" stroke-width="1" />
+          <line x1="36" y1="37" x2="36" y2="65" stroke="#151b18" stroke-width="1" />
+          <line x1="58" y1="37" x2="58" y2="65" stroke="#151b18" stroke-width="1" />
+          <line x1="14" y1="51" x2="80" y2="51" stroke="#151b18" stroke-width="1" />
+          <rect x="80" y="48" width="12" height="6" fill="#5d6a61" />
+          <rect x="92" y="34" width="36" height="34" rx="4" fill="url(#satBodyGrad)" stroke="#b9beb2" stroke-opacity="0.5" stroke-width="1" />
+          <rect x="100" y="42" width="20" height="18" rx="2" fill="#232b27" stroke="#8a968c" stroke-opacity="0.4" stroke-width="0.8" />
+          <path d="M104 68 L116 68 L112 78 L108 78 Z" fill="#5d6a61" />
+          <path d="M97 82 Q110 73 123 82" stroke="#b9beb2" stroke-width="1.5" fill="none" />
+          <line x1="110" y1="78" x2="110" y2="87" stroke="#b9beb2" stroke-width="1.2" />
+          <rect x="128" y="48" width="12" height="6" fill="#5d6a61" />
+          <rect x="140" y="37" width="66" height="28" rx="2" fill="url(#satWingGrad)" stroke="#8a968c" stroke-opacity="0.45" stroke-width="1" />
+          <line x1="162" y1="37" x2="162" y2="65" stroke="#151b18" stroke-width="1" />
+          <line x1="184" y1="37" x2="184" y2="65" stroke="#151b18" stroke-width="1" />
+          <line x1="140" y1="51" x2="206" y2="51" stroke="#151b18" stroke-width="1" />
+          <circle cx="110" cy="30" r="2.2" fill="#c98f2d" opacity="0.8" />
         </g>
       </svg>
+    </div>
+
+    <!-- Survey-plate frame: corner ticks, marginalia, scale bar (decorative) -->
+    <div class="intro-plate" aria-hidden="true">
+      <span class="plate-corner plate-corner-tl"></span>
+      <span class="plate-corner plate-corner-tr"></span>
+      <span class="plate-corner plate-corner-bl"></span>
+      <span class="plate-corner plate-corner-br"></span>
+      <span class="plate-meta plate-meta-tl">TerraVise · SatQuery</span>
+      <span class="plate-meta plate-meta-tr">Graticule · WGS 84</span>
+      <span class="plate-meta plate-meta-bl">Local analysis workspace</span>
+      <span class="plate-scale"><span class="plate-scale-bar"></span>0&nbsp;&nbsp;—&nbsp;&nbsp;1&nbsp;km</span>
     </div>
 
     <!-- Center Choreography Stage -->
@@ -75,16 +87,16 @@
               </filter>
             </defs>
 
-            <!-- Impact Ripple Ring -->
-            <circle id="logo-impact-ring" class="logo-impact-ring" cx="60" cy="24" r="10" stroke="#7dd3fc" stroke-width="2" />
+            <!-- Impact ring (flat ochre stroke; glow filter no longer applied) -->
+            <circle id="logo-impact-ring" class="logo-impact-ring" cx="60" cy="24" r="10" stroke="#c98f2d" stroke-width="2" />
 
             <!-- Waking Eye-Circle Logo (sleeping U-arc + closed eyelids -> awake pill eyes) -->
-            <g id="logo-eye-circle" class="logo-eye-circle" filter="url(#emblemGlow)">
+            <g id="logo-eye-circle" class="logo-eye-circle">
               <path
                 class="eye-circle-arc"
                 pathLength="100"
                 d="M 85.3 37.2 A 34 34 0 1 1 34.7 37.2"
-                stroke="#ffffff"
+                stroke="#f2efe6"
                 stroke-width="11.5"
                 stroke-linecap="round"
               />
@@ -92,13 +104,13 @@
               <g class="sleeping-eyelids">
                 <path
                   d="M 44 33 Q 50 39 56 33"
-                  stroke="#ffffff"
+                  stroke="#f2efe6"
                   stroke-width="6.5"
                   stroke-linecap="round"
                 />
                 <path
                   d="M 64 33 Q 70 39 76 33"
-                  stroke="#ffffff"
+                  stroke="#f2efe6"
                   stroke-width="6.5"
                   stroke-linecap="round"
                 />
@@ -108,14 +120,14 @@
                 <line
                   class="eye-pill eye-pill-left"
                   x1="50" y1="24" x2="50" y2="38"
-                  stroke="#ffffff"
+                  stroke="#f2efe6"
                   stroke-width="10.8"
                   stroke-linecap="round"
                 />
                 <line
                   class="eye-pill eye-pill-right"
                   x1="70" y1="24" x2="70" y2="38"
-                  stroke="#ffffff"
+                  stroke="#f2efe6"
                   stroke-width="10.8"
                   stroke-linecap="round"
                 />
@@ -123,22 +135,22 @@
             </g>
 
             <!-- Rocket Ascending & Dropping Satellite -->
-            <g id="logo-rocket" class="logo-rocket" filter="url(#emblemGlow)">
+            <g id="logo-rocket" class="logo-rocket">
               <!-- Exhaust Flame -->
-              <path d="M-10 4 L-24 0 L-10 -4 Z" fill="#38bdf8" opacity="0.9" />
-              <path d="M-9 2.2 L-18 0 L-9 -2.2 Z" fill="#ffffff" />
+              <path d="M-10 4 L-24 0 L-10 -4 Z" fill="#2e8b7d" opacity="0.9" />
+              <path d="M-9 2.2 L-18 0 L-9 -2.2 Z" fill="#f2efe6" />
               <!-- Rocket Body -->
-              <path d="M14 0 C8 -6 0 -7 -8 -5 L-11 -9 L-11 9 L-8 5 C0 7 8 6 14 0 Z" fill="#ffffff" />
-              <circle cx="3" cy="0" r="2.2" fill="#0ea5e9" />
+              <path d="M14 0 C8 -6 0 -7 -8 -5 L-11 -9 L-11 9 L-8 5 C0 7 8 6 14 0 Z" fill="#f2efe6" />
+              <circle cx="3" cy="0" r="2.2" fill="#0b5d56" />
             </g>
 
             <!-- Dropped Satellite Hitting Circle & Falling Off-Screen -->
-            <g id="logo-satellite-drop" class="logo-satellite-drop" filter="url(#emblemGlow)">
-              <rect x="-15" y="-4" width="9" height="8" rx="1.2" fill="#38bdf8" stroke="#bae6fd" stroke-width="0.9" />
-              <rect x="-5" y="-5.5" width="10" height="11" rx="2" fill="#ffffff" />
-              <rect x="6" y="-4" width="9" height="8" rx="1.2" fill="#38bdf8" stroke="#bae6fd" stroke-width="0.9" />
-              <line x1="0" y1="-5.5" x2="0" y2="-10.5" stroke="#ffffff" stroke-width="1.4" stroke-linecap="round" />
-              <circle cx="0" cy="-11.5" r="1.6" fill="#7dd3fc" />
+            <g id="logo-satellite-drop" class="logo-satellite-drop">
+              <rect x="-15" y="-4" width="9" height="8" rx="1.2" fill="#2e8b7d" stroke="#d8d3c8" stroke-width="0.9" />
+              <rect x="-5" y="-5.5" width="10" height="11" rx="2" fill="#f2efe6" />
+              <rect x="6" y="-4" width="9" height="8" rx="1.2" fill="#2e8b7d" stroke="#d8d3c8" stroke-width="0.9" />
+              <line x1="0" y1="-5.5" x2="0" y2="-10.5" stroke="#f2efe6" stroke-width="1.4" stroke-linecap="round" />
+              <circle cx="0" cy="-11.5" r="1.6" fill="#c98f2d" />
             </g>
           </svg>
         </div>
@@ -156,18 +168,18 @@
         </div>
       </div>
 
-      <!-- Phase 4: Tagline Revealed & Wiped by Pure 3D Silver Metallic Ring -->
+      <!-- Phase 4: tool list revealed by the ring wipe -->
       <div id="tagline-stage" class="tagline-stage">
         <div id="tagline-wrap" class="tagline-wrap">
-          <p class="tagline-text">Translating satellite imagery into instant intelligence</p>
+          <p class="tagline-text">VQA · Captioning · Grounding · Change detection · Optical–SAR fusion</p>
         </div>
       </div>
     </div>
 
-    <!-- Aerodynamic Wind Wake Canvas -->
+    <!-- Wind wake canvas (choreography) -->
     <canvas id="wind-canvas" class="wind-canvas" aria-hidden="true"></canvas>
 
-    <!-- Pure 3D Silver Metallic Ring Overlay -->
+    <!-- Ring wipe canvas (choreography) -->
     <canvas id="ring-3d-canvas" class="ring-3d-canvas" aria-hidden="true"></canvas>
 
     <!-- Bottom-Right Controls -->
@@ -185,10 +197,10 @@
     <!-- ============ LEFT SIDEBAR ============ -->
     <aside class="sidebar" aria-label="TerraVise navigation">
       <div class="brand">
-        <div class="brand-mark"><img src="assets/terravise-logo.png" alt="TerraVise logo" width="38" height="38" /></div>
+        <div class="brand-mark" aria-hidden="true"><svg viewBox="0 0 40 40" focusable="false"><rect x="7" y="7" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2"/><path d="M20 2v36M2 20h36" stroke="#2e8b7d" stroke-width="2"/><circle cx="20" cy="20" r="3.2" fill="#c98f2d"/></svg></div>
         <div class="brand-text">
           <div class="brand-name">TERRAVISE</div>
-          <div class="brand-tag">OBSERVE · ANALYZE · DISCOVER</div>
+          <div class="brand-tag">SATQUERY ANALYSIS</div>
         </div>
       </div>
 
@@ -229,7 +241,7 @@
       </nav>
 
       <div class="sidebar-footer">
-        <p class="tagline">"Knowledge Connects a Brighter India"</p>
+        <p class="tagline">Five tools, one workspace. Every answer shows its evidence and per-tool confidence.</p>
         <button id="replay-intro-btn" class="replay-intro-sidebar-btn is-hidden" type="button">Replay Intro</button>
       </div>
     </aside>
@@ -238,10 +250,8 @@
     <main class="main" id="main-content" tabindex="-1">
       <section class="canvas">
 
-        <!-- Scenic hero artwork -->
-        <div class="canvas-bg" aria-hidden="true">
-          <img src="assets/space-earth-bg.png?v=2" alt="" />
-        </div>
+        <!-- Procedural graticule backdrop (CSS only, no artwork) -->
+        <div class="canvas-bg" aria-hidden="true"></div>
 
         <!-- Foreground layout -->
         <div class="canvas-content">
@@ -286,7 +296,7 @@
                   </section>
                 </div>
               </div>
-              <p class="top-quote">"Understand Today,<br>Protect Tomorrow."</p>
+              <p class="top-quote">Sheet 01 — Analysis<br>Input: uploaded raster</p>
             </div>
           </header>
 
@@ -294,9 +304,9 @@
           <div class="left-stack">
 
             <div class="hero-copy">
-              <p class="hero-eyebrow">SatQuery AI workspace</p>
-              <h1>Satellite imagery, <span class="accent">answered.</span></h1>
-              <p class="hero-subtitle">Upload one image for visual question answering, captioning, or zero-shot grounding — or two for change detection and optical–SAR fusion. Every result shows its per-tool confidence and the evidence behind it.</p>
+              <p class="hero-eyebrow">SatQuery · Local workspace</p>
+              <h1>Ask questions of <span class="accent">satellite imagery.</span></h1>
+              <p class="hero-subtitle">Upload one image for visual question answering, captioning, or zero-shot grounding. Upload two for change detection or optical–SAR fusion. Each result reports the tool that ran, its confidence score, and the visual evidence behind the answer.</p>
             </div>
 
             <section class="search-zone" aria-label="Ask TerraVise">
@@ -320,7 +330,7 @@
                     <path d="M8.5 12.5 13 8a3.5 3.5 0 0 1 5 5l-6.4 6.4a5 5 0 0 1-7.1-7.1l6.6-6.6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
                   </svg>
                 </button>
-                <button type="submit" class="search-submit" aria-label="Ask" title="Ask">›</button>
+                <button type="submit" class="search-submit" aria-label="Ask" title="Ask">Ask</button>
               </form>
               <input id="ask-images" class="file-input" type="file" accept=".tif,.tiff,.png,.jpg,.jpeg" multiple tabindex="-1" aria-label="Upload one satellite image, or two for change detection or optical–SAR fusion" aria-describedby="compatibility-status" />
 
@@ -337,13 +347,14 @@
                 </div>
               </div>
 
-              <div class="category-row" aria-label="Suggested topics">
-                <button class="category-pill" type="button" data-prompt="What weather-related patterns are visible in this satellite image?">Climate &amp; Weather</button>
-                <button class="category-pill" type="button" data-prompt="Identify visible signs of flood or wildfire impact in this satellite image.">Disaster Signals</button>
-                <button class="category-pill" type="button" data-prompt="Describe the main land cover and infrastructure visible in this image.">Satellite Insights</button>
-                <button class="category-pill" type="button" data-prompt="What vegetation or natural habitat is visible in this satellite image?">Biodiversity</button>
-                <button class="category-pill" type="button" data-prompt="Describe the geographic features and land cover visible in this image.">Earth Maps</button>
-                <button class="category-pill" type="button" data-prompt="Summarize the visible evidence in this satellite image.">Research &amp; Explain</button>
+              <div class="category-row" aria-label="Example questions">
+                <span class="category-label" aria-hidden="true">Examples</span>
+                <button class="category-pill" type="button" data-prompt="What weather-related patterns are visible in this satellite image?">Weather patterns</button>
+                <button class="category-pill" type="button" data-prompt="Identify visible signs of flood or wildfire impact in this satellite image.">Flood / fire signals</button>
+                <button class="category-pill" type="button" data-prompt="Describe the main land cover and infrastructure visible in this image.">Land cover</button>
+                <button class="category-pill" type="button" data-prompt="What vegetation or natural habitat is visible in this satellite image?">Vegetation &amp; habitat</button>
+                <button class="category-pill" type="button" data-prompt="Describe the geographic features and land cover visible in this image.">Geographic features</button>
+                <button class="category-pill" type="button" data-prompt="Summarize the visible evidence in this satellite image.">Summarise evidence</button>
               </div>
 
               <!-- SatQuery controls stay tucked away so the hero stays uncluttered. -->
@@ -354,35 +365,59 @@
                   <span class="tools-chevron" aria-hidden="true">⌄</span>
                 </summary>
                 <div class="upload-toolbar">
-                  <button class="upload-button" id="upload-images-btn" type="button" aria-controls="ask-images" aria-describedby="compatibility-status">＋ Add image(s)</button>
+                  <button class="upload-button" id="upload-images-btn" type="button" aria-controls="ask-images" aria-describedby="compatibility-status">Add image(s)</button>
                   <p class="upload-hint">Choose 1 image for VQA, captioning, or grounding, or exactly 2 for change detection or optical–SAR fusion. Set each selected image’s modality in the status area above; order matters and is shown there.</p>
                 </div>
               </details>
             </section>
 
+            <section class="tool-index" aria-labelledby="tool-index-heading">
+              <h2 class="section-label" id="tool-index-heading">Tools</h2>
+              <table class="tool-table">
+                <thead>
+                  <tr><th scope="col">Tool</th><th scope="col">Input</th><th scope="col">Output</th></tr>
+                </thead>
+                <tbody>
+                  <tr><th scope="row">Visual question answering</th><td>1 image + question</td><td>Short answer with confidence</td></tr>
+                  <tr><th scope="row">Captioning</th><td>1 image</td><td>Scene description</td></tr>
+                  <tr><th scope="row">Grounding (zero-shot)</th><td>1 image + referring phrase</td><td>Bounding box on the evidence image</td></tr>
+                  <tr><th scope="row">Change detection</th><td>2 images, same area</td><td>What changed between the pair</td></tr>
+                  <tr><th scope="row">Optical–SAR fusion</th><td>1 optical + 1 SAR image</td><td>Fused result, when a checkpoint is configured</td></tr>
+                </tbody>
+              </table>
+              <div class="limitations">
+                <h3 class="section-label">Limits, stated plainly</h3>
+                <ul>
+                  <li><strong>Grounding is zero-shot:</strong> it locates phrases it was not specifically trained on. Boxes are model proposals, not verified detections — check them against the evidence image.</li>
+                  <li><strong>Fusion needs a checkpoint:</strong> without a trained optical–SAR checkpoint configured, fusion reports a blocked status instead of inventing a fused image.</li>
+                  <li><strong>Confidence is per-tool:</strong> each score is that model&rsquo;s own estimate for that run. Scores are not calibrated probabilities and are not comparable across tools.</li>
+                </ul>
+              </div>
+            </section>
+
           </div>
 
-          <!-- Right column: floating dark glass widget -->
+          <!-- Right column: preview + workspace status -->
           <div class="right-stack">
             <aside class="sat-panel" aria-label="Sample preview and workspace status">
 
               <section class="panel-section">
                 <div class="panel-heading">
-                  <h2>Sample image preview</h2>
+                  <h2>Preview</h2>
                 </div>
 
                 <div class="sat-preview">
-                  <img src="assets/hero-bg-clean.png" alt="Illustrative satellite-style artwork" />
-                  <span class="preview-badge">SAMPLE</span>
+                  <img src="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%20640%20360'%3E%3Crect%20width='640'%20height='360'%20fill='%23e9e5d9'/%3E%3Cpath%20d='M80%200v360M160%200v360M240%200v360M320%200v360M400%200v360M480%200v360M560%200v360M0%2060h640M0%20120h640M0%20180h640M0%20240h640M0%20300h640'%20stroke='%23c9c2ae'%20stroke-width='1'/%3E%3Cpath%20d='M320%200v360M0%20180h640'%20stroke='%230b5d56'%20stroke-width='1.5'/%3E%3Ccircle%20cx='320'%20cy='180'%20r='7'%20fill='none'%20stroke='%239a6206'%20stroke-width='2'/%3E%3C/svg%3E" alt="Placeholder survey grid. No image is loaded yet." />
+                  <span class="preview-badge">No image loaded</span>
                 </div>
-                <p class="preview-caption">Illustrative artwork only. Upload an image in Chat to analyze satellite data.</p>
+                <p class="preview-caption">Placeholder grid only — this panel does not show your upload. Add an image in Chat to run an analysis.</p>
                 <label class="preview-mode-label" for="preview-mode">Preview appearance</label>
                 <select class="layer-select" id="preview-mode">
                   <option value="original">Original</option>
                   <option value="grayscale">Grayscale</option>
                   <option value="contrast">Higher contrast</option>
                 </select>
-                <p class="preview-mode-status" id="preview-mode-status" role="status" aria-live="polite">Showing the original artwork.</p>
+                <p class="preview-mode-status" id="preview-mode-status" role="status" aria-live="polite">Showing the placeholder grid.</p>
               </section>
 
               <div class="panel-divider" role="presentation"></div>
@@ -431,16 +466,16 @@
             <p class="ask-answer-text" id="ask-answer-text"></p>
           </section>
           <section class="ask-answer-section" id="ask-confidence-section" aria-labelledby="ask-confidence-heading" hidden>
-            <h3 id="ask-confidence-heading">Confidence + Explanation</h3>
+            <h3 id="ask-confidence-heading">Confidence and explanation</h3>
             <p class="ask-answer-detail" id="ask-confidence-text"></p>
           </section>
           <section class="ask-answer-section" id="ask-evidence-section" aria-labelledby="ask-evidence-heading" hidden>
-            <h3 id="ask-evidence-heading">Visual Evidence</h3>
+            <h3 id="ask-evidence-heading">Visual evidence</h3>
             <img class="ask-answer-evidence" id="ask-answer-evidence" alt="Visual evidence returned for this analysis" hidden />
             <p class="ask-answer-detail" id="ask-evidence-empty" hidden></p>
           </section>
           <details class="ask-answer-trace-wrap" id="ask-answer-trace-wrap" hidden>
-            <summary>Execution Trace</summary>
+            <summary>Execution trace</summary>
             <pre class="ask-answer-trace" id="ask-answer-trace"></pre>
           </details>
           <button class="report-download" id="ask-report-download" type="button" hidden>Download complete report (satquery_report.json)</button>
@@ -450,7 +485,7 @@
     </main>
   </div>
 
-  <script src="script.js?v=20261220b"></script>
-  <script src="intro.js?v=20261220b"></script>
+  <script src="script.js?v=20261220c"></script>
+  <script src="intro.js?v=20261220c"></script>
 </body>
 </html>

@@ -20,7 +20,7 @@ pytest -q -m "not integration"
 uvicorn backend.main:app --port 4000
 ```
 
-Open <http://localhost:4000>.
+Open <http://localhost:4000> and skip the intro overlay (**Skip Intro** button or `Esc`; returning visitors land in the workspace directly). Check the backend status pill (or `curl http://localhost:4000/api/health`): without `requirements-ai.txt` every model capability flag is `false` and model routes return a clean 503, while validation and the blocked-fusion state still work. Do not start the timed run until the health check matches the routes you plan to show.
 
 If `models/optical_sar_fusion.pt` is missing, the fusion route must be shown as an honest setup/blocked state, not as a working prediction. `samples/optical/` is populated (`optical_01.jpg`–`optical_03.jpg`, ~11–12 MB each, provenance not recorded in the manifest). If a smaller/faster input is needed, `samples/optical_sar_pair/pair_01_optical.png` or `samples/change_pair/pair_01_before.png` also work for the single-image routes.
 
@@ -98,7 +98,7 @@ Show the UI and the route selector/result panel. Keep the intro under 20 seconds
   - `validation_status`
   - `warnings`
   - `latency_ms`
-- Download `satquery_report.json`.
+- Download `satquery_report.json` **before** editing the question or inputs: the UI deliberately clears the stored report when either changes, so a stale report can never be downloaded.
 - Confirm the downloaded answer, confidence, confidence definition, evidence image, and trace match the visible result.
 
 ## 4:30–5:00 — Limitations and close

@@ -7,7 +7,15 @@
   const overlay = document.getElementById("teravise-intro");
   const canvas = document.getElementById("space-canvas");
   const ctx = canvas ? canvas.getContext("2d") : null;
-  if (!overlay || !canvas || !ctx) return;
+  if (!overlay) return;
+  if (!canvas || !ctx) {
+    // No 2D canvas: dismiss the overlay instead of leaving it covering the
+    // workspace with no wired skip button.
+    overlay.classList.add("is-ended", "is-done");
+    const replay = document.getElementById("replay-intro-btn");
+    if (replay) replay.classList.add("is-hidden");
+    return;
+  }
 
   const brandLockup = document.getElementById("brand-lockup");
   const orbitalEmblem = document.getElementById("orbital-emblem");
@@ -22,7 +30,9 @@
   const audioHint = document.getElementById("audio-hint");
   const soundBtn = document.getElementById("intro-sound-btn");
   const appRoot = document.querySelector(".app");
-  const reducedMotionQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
+  const reducedMotionQuery = typeof window.matchMedia === "function"
+    ? window.matchMedia("(prefers-reduced-motion: reduce)")
+    : { matches: false, addEventListener: null, addListener: null };
   const skipBtn = document.getElementById("skip-intro-btn");
   const replayBtn = document.getElementById("replay-intro-btn");
 
@@ -1678,9 +1688,15 @@
     });
   }
 
-  reducedMotionQuery.addEventListener("change", (event) => {
+  // Older Safari exposes addListener instead of addEventListener here.
+  const onReducedMotionChange = (event) => {
     if (event.matches && introActive) finishIntro();
-  });
+  };
+  if (typeof reducedMotionQuery.addEventListener === "function") {
+    reducedMotionQuery.addEventListener("change", onReducedMotionChange);
+  } else if (typeof reducedMotionQuery.addListener === "function") {
+    reducedMotionQuery.addListener(onReducedMotionChange);
+  }
 
   window.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && introActive) finishIntro();

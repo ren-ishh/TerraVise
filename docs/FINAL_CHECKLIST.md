@@ -24,6 +24,24 @@ VQA adaptation is **fine-tuning, not LoRA**. Status key: ✅ done ·
 | 13 | Demo dataset (own sample images + curated benchmark samples) | ⚠️ | `samples/change_pair/` (S2Looking/xBD), `samples/optical_sar_pair/` (BigEarthNet test tiles incl. GeoTIFF pair), provenance in `samples/samples_manifest.json`; `samples/optical/optical_01.jpg`–`optical_03.jpg` present | Optical samples' provenance is **not recorded** in the manifest and each is ~11–12 MB; verify source/licence before redistributing, and compress before adding more. |
 | 14 | Rehearsed demo script + backup demo video | ⚠️ Script done, video/rehearsal open | [DEMO_SCRIPT.md](DEMO_SCRIPT.md): 5-minute script, exact prompts, fallbacks, judge Q&A | Backup demo video not recorded in repo; timed team rehearsal with the real fusion checkpoint still needs to happen (release gate in the demo script). |
 
+## Readiness notes (iteration pass 2)
+
+- Fresh-clone audit: README quickstart (port 4000, `requirements.txt` →
+  `requirements-test.txt` → optional `requirements-ai.txt`) matches the
+  code; every direct import in `backend/`, `agent/`, `preprocessing/`, and
+  `scripts/` is declared (`httpx` for `scripts/download_subsets.py` and
+  `starlette` for `backend/main.py` were added — both were previously only
+  transitive). `torchvision` is declared but not imported directly.
+- All API errors use one shape, `{"error": "<message>"}` (including
+  404/405/missing-field framework errors), and responses carry security
+  headers plus a self-only CSP (`/docs` and `/redoc` exempt — Swagger/ReDoc
+  load CDN assets). Extra/duplicate upload fields are rejected with 422
+  instead of silently dropping an image.
+- Still blocked, unchanged: fusion needs the Drive checkpoint
+  (`models/optical_sar_fusion.pt`); the full-data RSVQA-LR training run has
+  not been recorded (current checkpoint is the 2k-subset fine-tune at
+  73.91%, below the 85% gate); `samples/optical/` provenance is unrecorded.
+
 ## Honesty rules for presenting this checklist
 
 - Say "fine-tuned BLIP-VQA", not "LoRA-adapted"; say "FastAPI + HTML/CSS/JS

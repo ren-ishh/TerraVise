@@ -12,11 +12,13 @@ from time import perf_counter
 from typing import Any
 from urllib.parse import parse_qs
 
-from fastapi import FastAPI, File, Form, UploadFile
+from fastapi import FastAPI, File, Form, Request, UploadFile
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from PIL import Image
 from starlette.concurrency import run_in_threadpool
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from agent.router import route_query
 from agent.trace_logger import make_trace
@@ -66,11 +68,43 @@ def _cache_control_for(path: str, query_string: str = "") -> str | None:
     return "no-cache"
 
 
-class _CacheHeadersMiddleware:
-    """Pure-ASGI middleware adding Cache-Control to frontend responses.
+# The frontend is fully self-hosted (no CDN scripts/fonts; the only data:
+# URLs are the inline SVG favicon, a CSS noise texture, and the base64
+# evidence image; report download uses a blob: URL), so a strict CSP is
+# safe. style-src keeps 'unsafe-inline' because the UI sets inline style
+# attributes for dynamic bars/overlays. /docs and /redoc are excluded:
+# FastAPI's Swagger/ReDoc pages load CDN assets and inline scripts, which
+# this policy would break.
+_CONTENT_SECURITY_POLICY = (
+    "default-src 'self'; script-src 'self'; "
+    "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
+    "font-src 'self' data:; connect-src 'self'; object-src 'none'; "
+    "base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+)
+_CSP_EXEMPT_PATHS = frozenset({"/docs", "/redoc"})
+
+
+def _security_headers_for(path: str) -> list[tuple[bytes, bytes]]:
+    headers = [
+        (b"x-content-type-options", b"nosniff"),
+        (b"referrer-policy", b"same-origin"),
+        (b"x-frame-options", b"DENY"),
+        (b"permissions-policy", b"camera=(), microphone=(), geolocation=()"),
+    ]
+    if path not in _CSP_EXEMPT_PATHS:
+        headers.append(
+            (b"content-security-policy", _CONTENT_SECURITY_POLICY.encode("latin-1"))
+        )
+    return headers
+
+
+class _ResponseHeadersMiddleware:
+    """Pure-ASGI middleware adding cache + security headers.
 
     Header-only: response bodies (including file responses) pass through
-    untouched, unlike BaseHTTPMiddleware which buffers them.
+    untouched, unlike BaseHTTPMiddleware which buffers them. Cache-Control
+    keeps its previous behaviour (frontend 200/304 only, never /api/*);
+    security headers go on every HTTP response, including API errors.
     """
 
     def __init__(self, app: Any) -> None:
@@ -80,29 +114,66 @@ class _CacheHeadersMiddleware:
         if scope.get("type") != "http":
             await self.app(scope, receive, send)
             return
+        path = scope.get("path", "/")
         cache_control = _cache_control_for(
-            scope.get("path", "/"),
+            path,
             scope.get("query_string", b"").decode("latin-1"),
         )
-        if cache_control is None:
-            await self.app(scope, receive, send)
-            return
+        security_headers = _security_headers_for(path)
+        managed = {name for name, _ in security_headers}
 
-        async def send_with_cache_header(message: dict) -> None:
-            if message["type"] == "http.response.start" and message["status"] in (200, 304):
+        async def send_with_headers(message: dict) -> None:
+            if message["type"] == "http.response.start":
+                set_cache = cache_control is not None and message["status"] in (200, 304)
+                strip = managed | ({b"cache-control"} if set_cache else set())
                 headers = [
                     (name, value)
                     for name, value in message.get("headers", [])
-                    if name.lower() != b"cache-control"
+                    if name.lower() not in strip
                 ]
-                headers.append((b"cache-control", cache_control.encode("latin-1")))
+                headers.extend(security_headers)
+                if set_cache:
+                    headers.append(
+                        (b"cache-control", cache_control.encode("latin-1"))  # type: ignore[union-attr]
+                    )
                 message = {**message, "headers": headers}
             await send(message)
 
-        await self.app(scope, receive, send_with_cache_header)
+        await self.app(scope, receive, send_with_headers)
 
 
-app.add_middleware(_CacheHeadersMiddleware)
+app.add_middleware(_ResponseHeadersMiddleware)
+
+
+# One error shape for the whole API: {"error": "<message>"}. FastAPI's
+# defaults ({"detail": ...} for 404/405, a detail list for request
+# validation) forced clients to handle two shapes; the frontend already
+# reads "error" first, so normalising here is contract-safe.
+@app.exception_handler(StarletteHTTPException)
+async def _http_exception_handler(
+    _request: Request, exc: StarletteHTTPException
+) -> JSONResponse:
+    message = exc.detail if isinstance(exc.detail, str) else "Request failed."
+    return JSONResponse(
+        {"error": message},
+        status_code=exc.status_code,
+        headers=getattr(exc, "headers", None),
+    )
+
+
+@app.exception_handler(RequestValidationError)
+async def _validation_exception_handler(
+    _request: Request, exc: RequestValidationError
+) -> JSONResponse:
+    # Field names + messages only; never echo submitted values back.
+    problems = []
+    for error in exc.errors():
+        location = ".".join(
+            str(part) for part in error.get("loc", ()) if part != "body"
+        )
+        problems.append(f"{location}: {error.get('msg', 'invalid value')}")
+    detail = "; ".join(problems) or "invalid request"
+    return JSONResponse({"error": f"Invalid request: {detail}."}, status_code=422)
 
 
 class NamedBytesIO(BytesIO):
@@ -283,8 +354,45 @@ def _analyze_sync(
         return report
 
 
+_UPLOAD_FIELDS = frozenset({"image1", "image2", "image_a", "image_b"})
+
+
+async def _upload_field_error(request: Request) -> str | None:
+    """Reject file fields FastAPI would otherwise silently ignore.
+
+    Unknown fields (e.g. a third ``image3``), a repeated field, or both
+    alias names for one slot (``image1`` + ``image_a``) used to drop an
+    uploaded image without telling the client. Empty file parts (a form
+    submitted with no file chosen) are not uploads and are ignored here,
+    matching FastAPI's own handling.
+    """
+    try:
+        form = await request.form()
+    except Exception:
+        return None  # FastAPI already parsed the body; don't mask its result.
+    fields = [
+        name
+        for name, value in form.multi_items()
+        if getattr(value, "filename", None)
+    ]
+    unknown = [name for name in fields if name not in _UPLOAD_FIELDS]
+    if unknown:
+        return (
+            f"Unexpected file field {unknown[0]!r}. Upload at most 2 images "
+            "as image1 and image2."
+        )
+    if len(fields) != len(set(fields)):
+        return "Each image field may be uploaded only once (image1 and image2)."
+    if "image1" in fields and "image_a" in fields:
+        return "Upload the first image once, as either image1 or image_a, not both."
+    if "image2" in fields and "image_b" in fields:
+        return "Upload the second image once, as either image2 or image_b, not both."
+    return None
+
+
 @app.post("/api/ask")
 async def ask(
+    request: Request,
     query: str = Form(...),
     image_a: UploadFile | None = File(default=None),
     image_b: UploadFile | None = File(default=None),
@@ -304,6 +412,9 @@ async def ask(
             {"error": f"Question must be at most {MAX_QUERY_CHARS} characters."},
             status_code=413,
         )
+    field_error = await _upload_field_error(request)
+    if field_error is not None:
+        return JSONResponse({"error": field_error}, status_code=422)
 
     # Accept both the documented image1/image2 names and the older image_a/image_b names.
     first_image = image1 or image_a

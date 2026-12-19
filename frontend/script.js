@@ -19,7 +19,7 @@ const SUGGESTED_PROMPTS = [
 ];
 
 const VIEW_COPY = {
-  home: ["Home", "Check the local service and jump into an image analysis."],
+  home: ["Home", "Check the local service, then start an image analysis in Chat."],
   explore: ["Explore", "Choose a supported image question and continue in Chat."],
   geography: ["Geography", "Ask about land cover, terrain, water, roads, and built features in an uploaded image."],
   environment: ["Environment", "Ask what environmental features are visible. Results describe image evidence; they are not live forecasts or measurements."],
@@ -79,6 +79,9 @@ const appState = {
       : {}),
   },
   backendOnline: null,
+  healthPayload: null,
+  healthPhase: "checking",
+  historyFilter: "",
   currentView: "chat",
   healthCheckInFlight: null,
   toastTimer: null,
@@ -124,6 +127,164 @@ function createButton(label, className, action, extra = {}) {
   return button;
 }
 
+
+/* ------------------------------------------------------------------ */
+/* Feature helpers (pure where possible, so they can be sanity-tested) */
+/* ------------------------------------------------------------------ */
+
+// Example questions are contextual: the same query box serves single-image
+// tools, change detection, and optical–SAR fusion, and the useful phrasing
+// differs per workflow. Chips only fill the box; they never submit.
+const EXAMPLE_CHIPS = {
+  single: [
+    { label: "Count buildings", prompt: "How many buildings are visible in this satellite image?" },
+    { label: "Describe the scene", prompt: "Describe the main land cover and infrastructure visible in this image." },
+    { label: "Locate a road", prompt: "Highlight the main road in this satellite image." },
+    { label: "Land cover", prompt: "Which land-cover types are visible in this image?" },
+    { label: "Water & vegetation", prompt: "What vegetation and water features are visible in this satellite image?" },
+  ],
+  change: [
+    { label: "What changed?", prompt: "What changed between these two satellite images?" },
+    { label: "Vegetation change", prompt: "Which areas gained or lost vegetation between the two images?" },
+    { label: "New construction", prompt: "Are there new buildings or roads in the second image compared with the first?" },
+    { label: "Describe differences", prompt: "Describe the main differences between these two images." },
+  ],
+  fusion: [
+    { label: "Describe land cover", prompt: "Use the optical and SAR images together to describe the land cover." },
+    { label: "Land-cover types", prompt: "Which land-cover types are present in the optical–SAR pair?" },
+    { label: "Built-up areas", prompt: "What built-up areas are visible in the optical and SAR images?" },
+    { label: "Vegetation & water", prompt: "Describe vegetation and water using both the optical and SAR images." },
+  ],
+};
+
+function exampleContextKey(fileCount, modalities) {
+  if (fileCount >= 2 && Array.isArray(modalities)
+    && modalities.includes("Optical") && modalities.includes("SAR")) return "fusion";
+  if (fileCount >= 2) return "change";
+  return "single";
+}
+
+function exampleChipsForContext(contextKey) {
+  return EXAMPLE_CHIPS[contextKey] || EXAMPLE_CHIPS.single;
+}
+
+// Translate a /api/health payload into plain-English per-tool rows without
+// overstating it: capabilities.* only proves the AI libraries are installed
+// (models still load on first use), optical_sar additionally requires the
+// fusion checkpoint, and anything unreported stays "not reported".
+function capabilityRows(payload, phase) {
+  const tools = [
+    ["vqa", "Visual question answering"],
+    ["captioning", "Captioning"],
+    ["grounding", "Grounding"],
+    ["change_detection", "Change detection"],
+    ["optical_sar", "Optical–SAR fusion"],
+    ["semantic_router", "Question routing"],
+    ["geotiff", "GeoTIFF (.tif) reading"],
+  ];
+  if (!payload || typeof payload !== "object") {
+    const offline = phase === "offline";
+    return tools.map(([key, label]) => ({
+      key,
+      label,
+      state: offline ? "offline" : "checking",
+      status: offline ? "Service offline" : "Checking…",
+      detail: offline
+        ? "Start the local FastAPI service, then refresh. The preview panel shows a placeholder grid, not your upload."
+        : "Waiting for the /api/health response.",
+    }));
+  }
+  const capabilities = payload.capabilities && typeof payload.capabilities === "object"
+    ? payload.capabilities : {};
+  const models = payload.models && typeof payload.models === "object" ? payload.models : {};
+  const aiInstalled = capabilities.vqa === true;
+  return tools.map(([key, label]) => {
+    const reported = capabilities[key];
+    if (typeof reported !== "boolean") {
+      return { key, label, state: "unknown", status: "Not reported", detail: "The service did not report this capability." };
+    }
+    if (key === "optical_sar") {
+      if (reported) {
+        return { key, label, state: "ready", status: "Ready", detail: "Fusion checkpoint found; it loads on first use." };
+      }
+      if (!aiInstalled) {
+        return {
+          key, label, state: "needs-install", status: "Needs AI install",
+          detail: "PyTorch/Transformers not detected on the service"
+            + (models.optical_sar_fusion_checkpoint === false ? ", and the fusion checkpoint is also missing." : "."),
+        };
+      }
+      if (models.optical_sar_fusion_checkpoint === false) {
+        return {
+          key, label, state: "checkpoint-missing", status: "Checkpoint missing",
+          detail: "models/optical_sar_fusion.pt not found — fusion reports blocked instead of predicting.",
+        };
+      }
+      return { key, label, state: "unknown", status: "Unavailable", detail: "The service reports fusion unavailable; see the result warnings after a run." };
+    }
+    if (reported) {
+      let detail = "AI libraries installed; the model loads on first use.";
+      if (key === "vqa" && models.blip_vqa_local_checkpoint === true) {
+        detail = "Local RSVQA checkpoint found; it loads on first use.";
+      } else if (key === "vqa" && models.blip_vqa_local_checkpoint === false) {
+        detail = "No local VQA checkpoint; the base model is used and may download on first use.";
+      }
+      if (key === "vqa" && models.blip_vqa_lora_adapter === true) detail += " LoRA adapter found.";
+      if (key === "semantic_router") detail = "Semantic router library installed.";
+      if (key === "geotiff") detail = "rasterio installed, so .tif uploads can be decoded.";
+      return { key, label, state: "ready", status: "Ready", detail };
+    }
+    const detail = key === "semantic_router"
+      ? "sentence-transformers not detected on the service."
+      : key === "geotiff"
+        ? "rasterio not detected on the service."
+        : "PyTorch/Transformers not detected on the service.";
+    return { key, label, state: "needs-install", status: "Needs AI install", detail };
+  });
+}
+
+const EVIDENCE_ZOOM_MIN = 1;
+const EVIDENCE_ZOOM_MAX = 3;
+const EVIDENCE_ZOOM_STEP = 0.25;
+
+function clampEvidenceZoom(value) {
+  if (!Number.isFinite(value)) return EVIDENCE_ZOOM_MIN;
+  return Math.min(EVIDENCE_ZOOM_MAX, Math.max(EVIDENCE_ZOOM_MIN, value));
+}
+
+function nextEvidenceZoom(current, direction) {
+  return clampEvidenceZoom(clampEvidenceZoom(current) + direction * EVIDENCE_ZOOM_STEP);
+}
+
+// Every whitespace-separated filter token must appear in the entry text.
+function historyEntryMatches(searchText, filter) {
+  const tokens = String(filter || "").toLowerCase().split(/\s+/).filter(Boolean);
+  if (!tokens.length) return true;
+  const haystack = String(searchText || "").toLowerCase();
+  return tokens.every((token) => haystack.includes(token));
+}
+
+function isTypingTarget(target) {
+  if (!target || typeof target !== "object") return false;
+  if (target.isContentEditable) return true;
+  return ["INPUT", "TEXTAREA", "SELECT"].includes(String(target.tagName || "").toUpperCase());
+}
+
+// Returns the shortcut action for a keydown-like event, or null. Modifier
+// chords are left to the browser/OS, and typing in a field is never hijacked
+// ("?" arrives as its own key value, so Shift needs no special case).
+function shortcutForKey(event, typing) {
+  if (!event || typing || event.metaKey || event.ctrlKey || event.altKey) return null;
+  if (event.key === "/") return "focus-query";
+  if (event.key === "?") return "toggle-shortcuts";
+  if (typeof event.key === "string" && event.key.toLowerCase() === "u") return "open-upload";
+  return null;
+}
+
+function introIsActive() {
+  const overlay = document.getElementById("teravise-intro");
+  return Boolean(overlay && !overlay.classList.contains("is-ended"));
+}
 
 function bumpInputRevision() {
   appState.inputRevision += 1;
@@ -249,6 +410,198 @@ function updateBackendStatus(online, detail = "") {
   if (workspaceStatus) workspaceStatus.textContent = online ? "Available" : "Unavailable";
 }
 
+/* Capability panel: one in the chat side panel, one in Knowledge Base.
+   Both render from the same /api/health payload via renderCapabilityPanel. */
+function createCapabilityPanel() {
+  const panel = createElement("section", "capability-panel");
+  panel.setAttribute("aria-label", "Tool capability");
+  panel.append(createElement("h3", "capability-title", "Tool capability"));
+  panel.append(createElement("p", "capability-summary"));
+  panel.append(createElement("ul", "capability-list"));
+  const actions = createElement("div", "capability-actions");
+  const refresh = createButton("Refresh status", "secondary-action capability-refresh");
+  refresh.addEventListener("click", () => checkBackendHealth());
+  const shortcuts = createButton("Keyboard shortcuts", "quiet-action capability-shortcuts");
+  shortcuts.setAttribute("aria-keyshortcuts", "?");
+  shortcuts.addEventListener("click", () => openShortcutsDialog());
+  actions.append(refresh, shortcuts);
+  panel.append(actions);
+  panel.append(createElement(
+    "p",
+    "capability-note",
+    "Readiness is what /api/health reports: installed AI libraries and checkpoint files. Models load on first use, so the first run of a tool can take longer.",
+  ));
+  fillCapabilityPanel(panel, appState.healthPayload, appState.healthPhase);
+  return panel;
+}
+
+function fillCapabilityPanel(panel, payload, phase) {
+  const rows = capabilityRows(payload, phase);
+  const summary = panel.querySelector(".capability-summary");
+  const list = panel.querySelector(".capability-list");
+  if (summary) {
+    if (phase === "offline" || !payload) {
+      summary.textContent = phase === "offline"
+        ? "Service unreachable — capability unknown. This workspace is a preview only until the local service is running."
+        : "Checking the local service…";
+    } else {
+      const ready = rows.filter((row) => row.state === "ready").length;
+      summary.textContent = `${ready} of ${rows.length} capabilities ready.`;
+    }
+  }
+  if (!list) return;
+  list.replaceChildren();
+  rows.forEach((row) => {
+    const item = createElement("li", `capability-item is-${row.state}`);
+    const heading = createElement("span", "capability-heading");
+    heading.append(
+      createElement("strong", "", row.label),
+      createElement("span", "capability-status", row.status),
+    );
+    item.append(heading, createElement("span", "capability-detail", row.detail));
+    list.append(item);
+  });
+}
+
+function renderCapabilityPanel(payload, phase) {
+  appState.healthPayload = payload || null;
+  appState.healthPhase = phase;
+  document.querySelectorAll(".capability-panel").forEach((panel) => {
+    fillCapabilityPanel(panel, appState.healthPayload, phase);
+  });
+}
+
+function wireCapabilityPanel() {
+  const host = document.querySelector(".sat-panel");
+  if (!host || host.querySelector(".capability-panel")) return;
+  const divider = createElement("div", "panel-divider");
+  divider.setAttribute("role", "presentation");
+  const section = createElement("section", "panel-section");
+  section.append(createCapabilityPanel());
+  host.append(divider, section);
+}
+
+/* Keyboard shortcuts dialog (built lazily, shared by every entry point). */
+let shortcutsReturnFocus = null;
+
+function ensureShortcutsDialog() {
+  const existing = document.querySelector(".shortcuts-dialog");
+  if (existing) return existing;
+  const dialog = createElement("div", "shortcuts-dialog");
+  dialog.hidden = true;
+  dialog.setAttribute("role", "dialog");
+  dialog.setAttribute("aria-modal", "true");
+  dialog.setAttribute("aria-labelledby", "shortcuts-dialog-title");
+  const card = createElement("div", "shortcuts-dialog-card");
+  const title = createElement("h2", "shortcuts-dialog-title", "Keyboard shortcuts");
+  title.id = "shortcuts-dialog-title";
+  card.append(title);
+  card.append(createElement(
+    "p",
+    "shortcuts-dialog-intro",
+    "Shortcuts work anywhere in the workspace except while you are typing in a field.",
+  ));
+  const list = createElement("dl", "shortcuts-list");
+  [
+    ["/", "Focus the question box"],
+    ["u", "Add image(s)"],
+    ["?", "Show or hide this shortcuts list"],
+    ["Esc", "Close this dialog, popovers, or the result panel"],
+  ].forEach(([key, description]) => {
+    const row = createElement("div", "shortcuts-row");
+    const term = createElement("dt", "");
+    term.append(createElement("kbd", "", key));
+    row.append(term, createElement("dd", "", description));
+    list.append(row);
+  });
+  card.append(list);
+  const close = createButton("Close", "secondary-action shortcuts-dialog-close");
+  close.addEventListener("click", () => closeShortcutsDialog());
+  card.append(close);
+  dialog.append(card);
+  dialog.addEventListener("click", (event) => {
+    if (event.target === dialog) closeShortcutsDialog();
+  });
+  dialog.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      event.stopPropagation();
+      closeShortcutsDialog();
+    } else if (event.key === "Tab") {
+      // Keep focus inside the modal: cycle its focusable controls.
+      const focusable = Array.from(dialog.querySelectorAll("button, [href], input, select, textarea, [tabindex]:not([tabindex='-1'])"))
+        .filter((element) => !element.disabled && !element.hidden);
+      if (!focusable.length) return;
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    }
+  });
+  document.body.append(dialog);
+  return dialog;
+}
+
+function openShortcutsDialog() {
+  const dialog = ensureShortcutsDialog();
+  if (!dialog.hidden) return;
+  shortcutsReturnFocus = document.activeElement;
+  dialog.hidden = false;
+  dialog.querySelector(".shortcuts-dialog-close")?.focus();
+}
+
+function closeShortcutsDialog() {
+  const dialog = document.querySelector(".shortcuts-dialog");
+  if (!dialog || dialog.hidden) return;
+  dialog.hidden = true;
+  if (shortcutsReturnFocus && document.contains(shortcutsReturnFocus)) {
+    shortcutsReturnFocus.focus();
+  }
+  shortcutsReturnFocus = null;
+}
+
+function wireKeyboardShortcuts() {
+  const input = document.getElementById("ask-input");
+  input?.setAttribute("aria-keyshortcuts", "/");
+  document.getElementById("attach-images-btn")?.setAttribute("aria-keyshortcuts", "u");
+  // Discoverable entry point next to the existing workspace actions.
+  const popoverActions = document.querySelector(".workspace-popover .popover-actions");
+  if (popoverActions && !popoverActions.querySelector(".shortcuts-open")) {
+    const button = createButton("Keyboard shortcuts (?)", "popover-action shortcuts-open");
+    button.addEventListener("click", () => {
+      closePopovers();
+      openShortcutsDialog();
+    });
+    popoverActions.append(button);
+  }
+  document.addEventListener("keydown", (event) => {
+    if (event.defaultPrevented || introIsActive()) return;
+    const action = shortcutForKey(event, isTypingTarget(event.target));
+    if (!action) return;
+    const dialog = document.querySelector(".shortcuts-dialog");
+    const dialogOpen = Boolean(dialog && !dialog.hidden);
+    if (action === "toggle-shortcuts") {
+      event.preventDefault();
+      if (dialogOpen) closeShortcutsDialog();
+      else openShortcutsDialog();
+      return;
+    }
+    if (dialogOpen) return; // modal: only ?/Esc act while it is open
+    event.preventDefault();
+    if (action === "focus-query") {
+      if (appState.currentView !== "chat") showView("chat");
+      else input?.focus();
+    } else if (action === "open-upload") {
+      if (appState.currentView !== "chat") showView("chat", { focus: false });
+      document.getElementById("ask-images")?.click();
+    }
+  });
+}
+
 function checkBackendHealth(options = {}) {
   if (appState.healthCheckInFlight) return appState.healthCheckInFlight;
   appState.healthCheckInFlight = runHealthCheck(options)
@@ -270,6 +623,7 @@ async function runHealthCheck({ quiet = false } = {}) {
     );
     const payload = await parseApiResponse(response);
     if (payload.status !== "ok") throw new Error(describeErrorDetail(payload.detail) || "Health check failed.");
+    renderCapabilityPanel(payload, "ready");
     updateBackendStatus(true, `${payload.service || "FastAPI"} is available.`);
     if (!quiet) {
       recordNotification("Backend health check passed.", "success");
@@ -277,6 +631,9 @@ async function runHealthCheck({ quiet = false } = {}) {
     }
     return true;
   } catch (error) {
+    // Clear any earlier payload: stale "ready" rows would overstate a
+    // service that no longer answers.
+    renderCapabilityPanel(null, "offline");
     updateBackendStatus(false, error.message || "Could not reach the local FastAPI service.");
     if (!quiet) {
       recordNotification("Backend health check failed. Start the FastAPI app and try again.", "error");
@@ -487,6 +844,7 @@ function wireAskForm() {
     evidenceSection.hidden = true;
     evidenceImage.hidden = true;
     evidenceImage.removeAttribute("src");
+    resetEvidenceZoom();
     evidenceEmpty.hidden = true;
     traceWrap.hidden = true;
     reportDownload.hidden = true;
@@ -498,6 +856,11 @@ function wireAskForm() {
     if (answerHeading) answerHeading.textContent = heading;
     answerText.textContent = text;
     resetResultSections();
+    if (copyAnswerButton) {
+      copyAnswerButton.hidden = false;
+      // Nothing worth copying while the run is still going.
+      copyAnswerButton.disabled = heading === "Analysis in progress";
+    }
     answerBox.hidden = false;
   }
 
@@ -591,6 +954,7 @@ function wireAskForm() {
       if (select) select.disabled = tooMany || unsupported.length > 0;
     });
 
+    renderExampleChips(count, modalities);
     if (!compatibilityStatus) return;
     compatibilityStatus.classList.toggle("is-error", tooMany || unsupported.length > 0);
     if (unsupported.length > 0) {
@@ -634,6 +998,227 @@ function wireAskForm() {
     bumpInputRevision();
     if (appState.report && input.value.trim() !== appState.report.query) invalidateReport();
   });
+
+  /* Example question chips: wording follows the current workflow (one
+     image, change pair, or optical–SAR pair). Filling the box goes through
+     the same input event as typing, so a stale report is still cleared.
+     Chips never submit. */
+  const exampleChips = createElement("div", "example-chips");
+  exampleChips.setAttribute("role", "group");
+  exampleChips.setAttribute("aria-label", "Example questions");
+  const categoryRow = document.querySelector(".category-row");
+  if (categoryRow) categoryRow.after(exampleChips);
+  else form.after(exampleChips);
+  let exampleChipsKey = "";
+  function renderExampleChips(fileCount, modalities) {
+    const context = exampleContextKey(fileCount, modalities);
+    const key = `${context}:${fileCount === 0 ? "none" : "some"}`;
+    if (key === exampleChipsKey) return; // keep focus where it is
+    exampleChipsKey = key;
+    const label = context === "fusion"
+      ? "Example questions for optical–SAR fusion"
+      : context === "change"
+        ? "Example questions for change detection"
+        : fileCount === 0
+          ? "Example questions — add one image, or two for change detection or fusion"
+          : "Example questions for one image";
+    exampleChips.replaceChildren(createElement("span", "example-chips-label", label));
+    exampleChipsForContext(context).forEach((example) => {
+      const chip = createButton(example.label, "chip");
+      chip.dataset.prompt = example.prompt;
+      chip.setAttribute("aria-label", `Use example question: ${example.prompt}`);
+      exampleChips.append(chip);
+    });
+  }
+  exampleChips.addEventListener("click", (event) => {
+    const chip = event.target.closest(".chip");
+    if (!chip) return;
+    input.value = chip.dataset.prompt;
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.focus();
+    showToast("Example added to the question box. Check it, then submit.", "info");
+  });
+
+  /* Drag and drop: dropped files are put into the same file input and a
+     change event is dispatched, so count/type validation, modality
+     defaults, compatibility text, and report invalidation are exactly the
+     picker path — no second validation route to drift. */
+  const dropOverlay = createElement("div", "drop-overlay");
+  dropOverlay.hidden = true;
+  dropOverlay.setAttribute("aria-hidden", "true");
+  const dropCard = createElement("div", "drop-overlay-card");
+  dropCard.append(
+    createElement("p", "drop-overlay-title", "Drop satellite image(s) to attach"),
+    createElement(
+      "p",
+      "drop-overlay-detail",
+      "1 image for VQA, captioning, or grounding · 2 for change detection or optical–SAR fusion · .tif, .tiff, .png, .jpg, .jpeg",
+    ),
+  );
+  dropOverlay.append(dropCard);
+  (document.querySelector(".canvas") || document.body).append(dropOverlay);
+  let dragDepth = 0;
+  function dragHasFiles(event) {
+    return Array.from(event.dataTransfer?.types || []).includes("Files");
+  }
+  function setDropOverlayVisible(visible) {
+    dropOverlay.hidden = !visible;
+    document.body.classList.toggle("is-dragging-files", visible);
+  }
+  function acceptDroppedFiles(fileList) {
+    const files = Array.from(fileList || []);
+    if (!files.length || !imageInput) return;
+    try {
+      const transfer = new DataTransfer();
+      files.forEach((file) => transfer.items.add(file));
+      imageInput.files = transfer.files;
+    } catch (_error) {
+      showToast("This browser would not accept dropped files. Use Add image(s) instead.", "error");
+      return;
+    }
+    if (appState.currentView !== "chat") showView("chat", { focus: false });
+    // Same handler as the file picker: validation, toasts, compatibility.
+    imageInput.dispatchEvent(new Event("change", { bubbles: true }));
+    if (files.length <= MAX_IMAGES && unsupportedFiles(files).length === 0) {
+      const names = files.map((file) => file.name).join(", ");
+      showToast(`Attached ${names}. Check the modality, then submit.`, "success");
+      announce(`Attached ${names}. ${compatibilityStatus?.textContent || ""}`);
+      input.focus();
+    }
+  }
+  window.addEventListener("dragenter", (event) => {
+    if (!dragHasFiles(event)) return;
+    event.preventDefault();
+    dragDepth += 1;
+    if (!introIsActive()) setDropOverlayVisible(true);
+  });
+  window.addEventListener("dragover", (event) => {
+    if (!dragHasFiles(event)) return;
+    // Always prevent the default so the browser never navigates to the file.
+    event.preventDefault();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
+  });
+  window.addEventListener("dragleave", (event) => {
+    if (!dragHasFiles(event)) return;
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0) setDropOverlayVisible(false);
+  });
+  window.addEventListener("drop", (event) => {
+    if (!dragHasFiles(event)) return;
+    event.preventDefault();
+    dragDepth = 0;
+    setDropOverlayVisible(false);
+    if (!introIsActive()) acceptDroppedFiles(event.dataTransfer.files);
+  });
+  window.addEventListener("dragend", () => {
+    dragDepth = 0;
+    setDropOverlayVisible(false);
+  });
+
+  /* Copy answer: clipboard API first, plain textarea fallback for
+     non-secure contexts, honest failure message if both are refused. */
+  const copyAnswerButton = createButton("Copy answer", "secondary-action copy-answer-button");
+  copyAnswerButton.hidden = true;
+  copyAnswerButton.setAttribute("aria-label", "Copy the answer text");
+  if (answerBox && reportDownload) answerBox.insertBefore(copyAnswerButton, reportDownload);
+  copyAnswerButton.addEventListener("click", async () => {
+    const text = (answerText?.textContent || "").trim();
+    if (!text) {
+      showToast("There is no answer text to copy yet.", "info");
+      return;
+    }
+    let copied = false;
+    try {
+      await navigator.clipboard.writeText(text);
+      copied = true;
+    } catch (_error) {
+      const helper = createElement("textarea", "copy-helper");
+      helper.value = text;
+      helper.setAttribute("readonly", "");
+      helper.style.position = "fixed";
+      helper.style.opacity = "0";
+      document.body.append(helper);
+      helper.select();
+      try {
+        copied = document.execCommand("copy");
+      } catch (_fallbackError) {
+        copied = false;
+      }
+      helper.remove();
+      copyAnswerButton.focus();
+    }
+    if (copied) {
+      showToast("Answer copied.", "success");
+      announce("Answer copied to the clipboard.");
+    } else {
+      showToast("Copy was blocked by the browser. Select the answer text and copy it manually.", "error");
+      announce("Copy failed. Select the answer text and copy it manually.");
+    }
+  });
+
+  /* Evidence zoom: transform scale on the returned image, reset for every
+     new result. Buttons are native, so keyboard use needs no extra wiring;
+     +, -, and 0 also work while the image itself is focused. */
+  let evidenceZoom = EVIDENCE_ZOOM_MIN;
+  const evidenceZoomControls = createElement("div", "evidence-zoom-controls");
+  evidenceZoomControls.hidden = true;
+  evidenceZoomControls.setAttribute("role", "group");
+  evidenceZoomControls.setAttribute("aria-label", "Evidence image zoom");
+  const zoomOutButton = createButton("Zoom out", "evidence-zoom-button");
+  const zoomLevel = createElement("span", "evidence-zoom-level", "100%");
+  zoomLevel.setAttribute("role", "status");
+  zoomLevel.setAttribute("aria-live", "polite");
+  const zoomInButton = createButton("Zoom in", "evidence-zoom-button");
+  const zoomResetButton = createButton("Reset zoom", "evidence-zoom-button");
+  evidenceZoomControls.append(zoomOutButton, zoomLevel, zoomInButton, zoomResetButton);
+  if (evidenceSection && evidenceEmpty) evidenceSection.insertBefore(evidenceZoomControls, evidenceEmpty);
+  function applyEvidenceZoom() {
+    evidenceZoom = clampEvidenceZoom(evidenceZoom);
+    if (evidenceImage) {
+      evidenceImage.style.transform = evidenceZoom === 1 ? "" : `scale(${evidenceZoom})`;
+      evidenceImage.style.transformOrigin = "center center";
+    }
+    zoomLevel.textContent = `${Math.round(evidenceZoom * 100)}%`;
+    zoomOutButton.disabled = evidenceZoom <= EVIDENCE_ZOOM_MIN;
+    zoomInButton.disabled = evidenceZoom >= EVIDENCE_ZOOM_MAX;
+    zoomResetButton.disabled = evidenceZoom === EVIDENCE_ZOOM_MIN;
+  }
+  function resetEvidenceZoom() {
+    evidenceZoom = EVIDENCE_ZOOM_MIN;
+    applyEvidenceZoom();
+    syncEvidenceZoomControls();
+  }
+  function syncEvidenceZoomControls() {
+    evidenceZoomControls.hidden = !(evidenceImage
+      && !evidenceImage.hidden && evidenceImage.getAttribute("src"));
+  }
+  zoomInButton.addEventListener("click", () => {
+    evidenceZoom = nextEvidenceZoom(evidenceZoom, 1);
+    applyEvidenceZoom();
+  });
+  zoomOutButton.addEventListener("click", () => {
+    evidenceZoom = nextEvidenceZoom(evidenceZoom, -1);
+    applyEvidenceZoom();
+  });
+  zoomResetButton.addEventListener("click", resetEvidenceZoom);
+  if (evidenceImage) {
+    evidenceImage.tabIndex = 0;
+    evidenceImage.title = "Evidence image. Use the zoom controls, or press + and - while this image is focused.";
+    evidenceImage.addEventListener("keydown", (event) => {
+      if (event.key === "+" || event.key === "=") evidenceZoom = nextEvidenceZoom(evidenceZoom, 1);
+      else if (event.key === "-") evidenceZoom = nextEvidenceZoom(evidenceZoom, -1);
+      else if (event.key === "0") evidenceZoom = EVIDENCE_ZOOM_MIN;
+      else return;
+      event.preventDefault();
+      applyEvidenceZoom();
+    });
+    evidenceImage.addEventListener("dblclick", () => {
+      evidenceZoom = evidenceZoom === EVIDENCE_ZOOM_MIN ? 2 : EVIDENCE_ZOOM_MIN;
+      applyEvidenceZoom();
+    });
+  }
+  applyEvidenceZoom();
+
   updateImageCompatibility();
 
   answerClose?.addEventListener("click", () => {
@@ -655,11 +1240,13 @@ function wireAskForm() {
       evidenceEmpty.textContent = "Visual evidence was returned but could not be displayed in this browser. "
         + "It is still included in the downloadable report.";
       evidenceEmpty.hidden = false;
+      syncEvidenceZoomControls();
     });
     evidenceImage.addEventListener("load", () => {
       if (evidenceImage.getAttribute("src")) {
         evidenceImage.hidden = false;
         evidenceEmpty.hidden = true;
+        resetEvidenceZoom();
       }
     });
   }
@@ -938,6 +1525,8 @@ function renderKnowledge(parent) {
     list.append(item);
   });
   section.append(list);
+  // Live per-tool status from the same health payload as the chat panel.
+  section.append(createCapabilityPanel());
 }
 
 function renderAnalytics(parent) {
@@ -974,8 +1563,34 @@ function renderHistory(parent) {
     appendParagraph(section, "Your submitted questions will appear here after the first analysis.", "view-empty-state");
     return;
   }
+  // Client-side filter over the rendered entries. Typing only toggles row
+  // visibility (no re-render), so the input keeps focus; the filter text is
+  // kept in appState so leaving and returning to History preserves it.
+  const shown = appState.history.slice(0, 30);
+  const filterWrap = createElement("div", "history-filter");
+  const filterLabel = createElement("label", "history-filter-label", "Search saved questions");
+  filterLabel.htmlFor = "history-filter-input";
+  const filterInput = document.createElement("input");
+  filterInput.id = "history-filter-input";
+  filterInput.className = "history-search";
+  filterInput.type = "search";
+  filterInput.placeholder = "Filter by question, tool, or status";
+  filterInput.autocomplete = "off";
+  filterInput.value = appState.historyFilter;
+  filterWrap.append(filterLabel, filterInput);
+  const filterStatus = createElement("p", "history-filter-status");
+  filterStatus.setAttribute("role", "status");
+  filterStatus.setAttribute("aria-live", "polite");
+  const filterEmpty = createElement(
+    "p",
+    "view-empty-state history-filter-empty",
+    "No saved questions match that filter.",
+  );
+  filterEmpty.hidden = true;
+  section.append(filterWrap, filterStatus);
+
   const list = createElement("ul", "history-list");
-  appState.history.slice(0, 30).forEach((item) => {
+  shown.forEach((item) => {
     const row = createElement("li", "history-item");
     const copy = createElement("div", "history-copy");
     copy.append(createElement("p", "history-question", item.query));
@@ -983,11 +1598,37 @@ function renderHistory(parent) {
     if (item.success) meta.push("Completed");
     else meta.push("Needs attention");
     copy.append(createElement("p", "history-meta", meta.join(" · ")));
+    row.dataset.search = `${item.query} ${meta.join(" ")}`;
     row.append(copy, createButton("Use question", "secondary-action", "history-prompt", { prompt: item.query }));
     list.append(row);
   });
-  section.append(list);
+  section.append(list, filterEmpty);
   section.append(createButton("Clear saved history", "quiet-action", "clear-history"));
+
+  function applyHistoryFilter() {
+    let visible = 0;
+    list.querySelectorAll(".history-item").forEach((row) => {
+      const matches = historyEntryMatches(row.dataset.search, appState.historyFilter);
+      row.hidden = !matches;
+      if (matches) visible += 1;
+    });
+    filterEmpty.hidden = visible !== 0;
+    filterStatus.textContent = appState.historyFilter.trim()
+      ? `Showing ${visible} of ${shown.length} saved questions.`
+      : `${shown.length} saved question${shown.length === 1 ? "" : "s"}.`;
+  }
+  filterInput.addEventListener("input", () => {
+    appState.historyFilter = filterInput.value;
+    applyHistoryFilter();
+  });
+  filterInput.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && filterInput.value) {
+      filterInput.value = "";
+      appState.historyFilter = "";
+      applyHistoryFilter();
+    }
+  });
+  applyHistoryFilter();
 }
 
 function renderSettings(parent) {
@@ -1158,6 +1799,7 @@ function wireNav() {
       case "clear-history":
         if (window.confirm("Clear saved questions from this browser?")) {
           appState.history = [];
+          appState.historyFilter = "";
           window.localStorage.removeItem(HISTORY_KEY);
           updateWorkspaceSummary();
           showView(appState.currentView === "chat" ? "history" : appState.currentView, { focus: false });
@@ -1175,9 +1817,9 @@ function wirePreviewControl() {
   const image = document.querySelector(".sat-preview img");
   const status = document.getElementById("preview-mode-status");
   const modes = {
-    original: ["none", "Showing the original artwork."],
-    grayscale: ["grayscale(1)", "Showing a grayscale preview of the artwork."],
-    contrast: ["contrast(1.28) saturate(0.8)", "Showing a higher-contrast preview of the artwork."],
+    original: ["none", "Preview filter: none. This panel does not show your upload."],
+    grayscale: ["grayscale(1)", "Preview filter: grayscale, applied to the placeholder grid."],
+    contrast: ["contrast(1.28) saturate(0.8)", "Preview filter: higher contrast, applied to the placeholder grid."],
   };
   select?.addEventListener("change", () => {
     const [filter, message] = modes[select.value] || modes.original;
@@ -1215,6 +1857,8 @@ document.addEventListener("DOMContentLoaded", () => {
   wirePopovers();
   wirePreviewControl();
   wireGlobalActions();
+  wireCapabilityPanel();
+  wireKeyboardShortcuts();
   const initialView = window.location.hash.replace("#", "");
   if (initialView && initialView !== "chat" && VIEW_COPY[initialView]) {
     showView(initialView, { focus: false });

@@ -34,7 +34,9 @@ pip install -r requirements-ai.txt
 uvicorn backend.main:app --reload --port 4000
 ```
 
-Open <http://localhost:4000>. The lightweight install can validate uploads and route queries. Model-backed analysis requires `requirements-ai.txt`; the first request downloads checkpoints from Hugging Face and needs network access. GPU support is optional for inference and most useful for training.
+Open <http://localhost:4000>. The lightweight install can validate uploads and route queries (`GET /api/health` reports each capability flag, all `false` without the AI dependencies, and model-backed routes return a clean `503`). Model-backed analysis requires `requirements-ai.txt`; the first request downloads checkpoints from Hugging Face and needs network access. GPU support is optional for inference and most useful for training.
+
+API errors always use one shape, `{"error": "<message>"}`, including framework errors (404/405/missing form fields). Responses carry security headers (`X-Content-Type-Options`, `Referrer-Policy`, `X-Frame-Options`, `Permissions-Policy`, and a self-only Content-Security-Policy; `/docs` and `/redoc` are CSP-exempt because FastAPI's Swagger/ReDoc pages load CDN assets). Uploads are capped at 2 images (`image1`/`image2`, or the legacy `image_a`/`image_b` aliases — not both), 32 MiB each / 64 MiB total, and a 1000-character question.
 
 ## Tests
 
@@ -50,7 +52,7 @@ Real-tool integration checks (may download Hugging Face models and needs `requir
 pytest -v -m integration
 ```
 
-Tests live in `tests/test_pipeline.py`. They generate small in-memory PNG fixtures, so they do not require populated `samples/` folders. The integration tests skip fusion-only checks when the trained checkpoint is present and cover the missing-checkpoint fallback when it is absent.
+Tests live in `tests/` (`test_pipeline.py`, `test_manual_compliance.py`, `test_frontend_contract.py`, `test_readiness.py`, `test_rsvqa_training.py`). They generate small in-memory PNG fixtures, so they do not require populated `samples/` folders. The integration tests skip fusion-only checks when the trained checkpoint is present and cover the missing-checkpoint fallback when it is absent.
 
 ## Shared specialist contract
 

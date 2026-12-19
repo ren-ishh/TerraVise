@@ -23,6 +23,8 @@ Thumbs.db
 *.swp
 
 # Logs, build output, caches
+.pytest_cache/
+.coverage
 *.log
 npm-debug.log*
 dist/
