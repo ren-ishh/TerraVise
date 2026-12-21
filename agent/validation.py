@@ -10,7 +10,7 @@ from PIL import Image
 
 SUPPORTED_EXTENSIONS = {".tif", ".tiff", ".png", ".jpg", ".jpeg"}
 GEOTIFF_EXTENSIONS = {".tif", ".tiff"}
-SINGLE_IMAGE_TASKS = {"vqa", "captioning", "grounding"}
+SINGLE_IMAGE_TASKS = {"vqa", "captioning", "grounding", "statistics", "green"}
 
 
 @dataclass(frozen=True)
@@ -32,13 +32,19 @@ def validate_inputs(
     count = len(files)
     if task in SINGLE_IMAGE_TASKS and count < 1:
         return Validation(False, "Upload at least one image to analyze.")
-    if task == "change_detection" and count != 2:
+    if task in SINGLE_IMAGE_TASKS and count > 1:
+        return Validation(False, "This tool uses one image. Remove one or select a comparison tool.")
+    if task in {"change_detection", "difference"} and count != 2:
         return Validation(False, "Change detection requires 2 images from different dates.")
     if task == "optical_sar" and count != 2:
         return Validation(False, "Optical-SAR fusion requires 1 Optical image and 1 SAR image.")
     if count < 1:
         return Validation(False, "Upload at least one image to analyze.")
 
+    if any(m.strip().lower() not in {"optical", "sar"} for m in modalities):
+        return Validation(False, "Choose Optical or SAR for each input.")
+    if task in {"vqa", "captioning", "grounding", "green"} and modalities[0].lower() == "sar":
+        return Validation(False, "This tool requires optical imagery. Try RGB statistics for SAR.")
     warnings: list[str] = []
     sizes: list[tuple[int, int]] = []
     for file in files:
@@ -64,6 +70,8 @@ def validate_inputs(
                     payload = file.read()
                     with rasterio.MemoryFile(payload) as memory_file:
                         with memory_file.open() as dataset:
+                            if dataset.driver != "GTiff":
+                                return Validation(False, "Upload a GeoTIFF raster.")
                             sizes.append((dataset.width, dataset.height))
                 except Exception:
                     return Validation(
@@ -74,6 +82,8 @@ def validate_inputs(
             else:
                 try:
                     with Image.open(file) as image:
+                        if image.format not in {"PNG", "JPEG"}:
+                            return Validation(False, "Expected a PNG or JPEG image.")
                         image.verify()
                     file.seek(0)
                     with Image.open(file) as image:
@@ -84,6 +94,9 @@ def validate_inputs(
                         f"{name} could not be opened as a valid image. "
                         "Use an uncorrupted PNG or JPEG file.",
                     )
+            width, height = sizes[-1]
+            if width * height > 25_000_000:
+                return Validation(False, "Use an image of at most 25 megapixels.")
             file.seek(0)
         except Exception:
             return Validation(False, f"Could not read {name}. The uploaded file is not readable.")

@@ -13,7 +13,17 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from PIL import Image
 
-from agent.router import route_query
+from importlib.util import find_spec
+from threading import BoundedSemaphore
+
+from agent.router import Route, TOOL_EXAMPLES, route_query
+from agent.tools.measurements import METHODS, measure
+from agent.tools.paired_image import DEFAULT_FUSION_CHECKPOINT
+from preprocessing.image_io import load_rgb
+
+MAX_BYTES = 25 * 1024 * 1024
+# Bound concurrent decoding and prevent duplicate lazy model loads on first use.
+analysis_slot = BoundedSemaphore(1)
 from agent.trace_logger import make_trace
 from agent.validation import validate_inputs
 from agent.tools.single_image import answer_question, caption_image, ground_query
@@ -35,18 +45,40 @@ def _image_data_url(image: Image.Image | None) -> str | None:
     if image is None:
         return None
     buffer = BytesIO()
+    image.thumbnail((1280, 1280))
     image.save(buffer, format="PNG")
     return "data:image/png;base64," + b64encode(buffer.getvalue()).decode("ascii")
 
 
 @app.get("/api/health")
-async def health() -> dict[str, str]:
-    return {"status": "ok", "service": "SatQuery AI"}
+async def health() -> dict[str, Any]:
+    return {"status": "ok", "service": "TerraVise",
+            "ai_dependencies": all(find_spec(name) for name in ("transformers", "torch", "torchvision")),
+            "fusion_checkpoint": DEFAULT_FUSION_CHECKPOINT.is_file()}
+
+
+@app.post("/api/preview")
+def preview(image: UploadFile, modality: str = Form("Optical")) -> JSONResponse:
+    content = image.file.read(MAX_BYTES + 1)
+    if len(content) > MAX_BYTES:
+        return JSONResponse({"error": "File exceeds 25 MiB."}, status_code=413)
+    file = NamedBytesIO(content, image.filename or "image")
+    validation = validate_inputs([file], "statistics", [modality])
+    if not validation.ok:
+        return JSONResponse({"error": validation.message}, status_code=422)
+    try:
+        rgb = load_rgb(content, file.name, modality=modality)
+        width, height = rgb.size
+        rgb.thumbnail((768, 768))
+        return JSONResponse({"src": _image_data_url(rgb), "width": width, "height": height})
+    except (ValueError, OSError):
+        return JSONResponse({"error": "Unable to decode image."}, status_code=422)
 
 
 @app.post("/api/ask")
-async def ask(
-    query: str = Form(...),
+def ask(
+    query: str = Form(..., max_length=2000),
+    task: str = Form("auto"),
     image_a: UploadFile | None = File(default=None),
     image_b: UploadFile | None = File(default=None),
     modality_a: str = Form(default="Optical"),
@@ -66,22 +98,36 @@ async def ask(
     second_image = image2 or image_b
     first_modality = modality1 if modality1 is not None else modality_a
     second_modality = modality2 if modality2 is not None else modality_b
+    if not first_image and second_image:
+        return JSONResponse({"error": "Provide the first image."}, status_code=422)
+    if task != "auto" and task not in METHODS and task not in TOOL_EXAMPLES:
+        return JSONResponse({"error": "Unknown analysis tool."}, status_code=422)
     uploads = [upload for upload in (first_image, second_image) if upload is not None]
     files: list[NamedBytesIO] = []
     contents: list[bytes] = []
     for upload in uploads:
-        content = await upload.read()
+        content = upload.file.read(MAX_BYTES + 1)
+        if len(content) > MAX_BYTES:
+            return JSONResponse({"error": "File exceeds 25 MiB."}, status_code=413)
         contents.append(content)
         files.append(NamedBytesIO(content, upload.filename or "image"))
     modalities = [first_modality] + ([second_modality] if second_image is not None else [])
 
-    route = route_query(query)
+    with analysis_slot:
+        return analyze(task, query, files, contents, modalities, t0)
+
+
+def analyze(task, query, files, contents, modalities, t0):
+    route = route_query(query) if task == "auto" else Route(task, 1.0, {}, "manual")
     validation = validate_inputs(files, route.task, modalities)
     if not validation.ok:
         return JSONResponse({"error": validation.message}, status_code=422)
 
     try:
-        if route.task == "vqa":
+        if route.task in METHODS:
+            result = measure(route.task, files, modalities)
+            model_used = METHODS[route.task]
+        elif route.task == "vqa":
             result = answer_question(contents[0], files[0].name, query)
             model_used = get_active_blip_vqa_model_id()
         elif route.task == "captioning":
@@ -108,7 +154,7 @@ async def ask(
         route.task,
         model_used,
         len(files),
-        route.confidence,
+        None if route.method == "manual" else route.confidence,
         "passed",
         result["answer"],
         route.scores,
@@ -124,4 +170,5 @@ async def ask(
     return JSONResponse(report)
 
 
+app.mount("/samples", StaticFiles(directory=ROOT / "samples"), name="samples")
 app.mount("/", StaticFiles(directory=FRONTEND, html=True), name="frontend")
