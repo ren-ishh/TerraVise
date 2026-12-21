@@ -1,787 +1,824 @@
-/* TerraVise workspace interactions. The FastAPI backend serves this file and /api/ask. */
-window.VIGYAAN_API_BASE = window.location.origin;
+import { scenes, modes, pages, measurements } from "./catalog.js";
+import { read, write, reports } from "./storage.js";
 
-const HISTORY_KEY = "terravise.analysis-history.v1";
-const PREFERENCES_KEY = "terravise.preferences.v1";
-const MAX_HISTORY_ITEMS = 50;
-const MAX_NOTIFICATIONS = 8;
-
-const SUGGESTED_PROMPTS = [
-  { label: "Climate & Weather", prompt: "What weather-related patterns are visible in this satellite image?" },
-  { label: "Disaster Signals", prompt: "Identify visible signs of flood or wildfire impact in this satellite image." },
-  { label: "Satellite Insights", prompt: "Describe the main land cover and infrastructure visible in this image." },
-  { label: "Biodiversity", prompt: "What vegetation or natural habitat is visible in this satellite image?" },
-  { label: "Earth Maps", prompt: "Describe the geographic features and land cover visible in this image." },
-  { label: "Research & Explain", prompt: "Summarize the visible evidence in this satellite image." },
-];
-
-const VIEW_COPY = {
-  home: ["Home", "Check the local service and jump into an image analysis."],
-  explore: ["Explore", "Choose a supported image question and continue in Chat."],
-  geography: ["Geography", "Ask about land cover, terrain, water, roads, and built features in an uploaded image."],
-  environment: ["Environment", "Ask what environmental features are visible. Results describe image evidence; they are not live forecasts or measurements."],
-  satellite: ["Satellite Data", "Choose a single-image, change-detection, or optical–SAR workflow."],
-  research: ["Research", "Review the latest analysis report or run an analysis to create one."],
-  knowledge: ["Knowledge Base", "See what this local image-analysis workspace supports and what each result means."],
-  analytics: ["Analytics", "Usage counts are calculated from this browser’s saved query history."],
-  history: ["History", "Reuse a recent question. Query history stays in this browser and does not include uploaded image files."],
-  settings: ["Settings", "Set local preferences for image uploads, motion, and trace display."],
-};
-
-function readStorage(key, fallback) {
-  try {
-    const value = JSON.parse(window.localStorage.getItem(key));
-    return value ?? fallback;
-  } catch (_error) {
-    return fallback;
-  }
-}
-
-function prefersReducedMotion() {
-  return window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
-}
-
-const storedHistory = readStorage(HISTORY_KEY, []);
-const storedPreferences = readStorage(PREFERENCES_KEY, {});
-
-const appState = {
-  history: Array.isArray(storedHistory)
-    ? storedHistory.filter((item) => item && typeof item.query === "string")
-    : [],
-  notifications: [],
-  report: null,
-  preferences: {
-    defaultModality: "Optical",
-    reduceMotion: prefersReducedMotion(),
-    showTraceByDefault: false,
-    ...(storedPreferences && typeof storedPreferences === "object" && !Array.isArray(storedPreferences)
-      ? storedPreferences
-      : {}),
-  },
-  backendOnline: null,
-  toastTimer: null,
-};
-
-if (!["Optical", "SAR"].includes(appState.preferences.defaultModality)) appState.preferences.defaultModality = "Optical";
-appState.preferences.reduceMotion = Boolean(appState.preferences.reduceMotion);
-appState.preferences.showTraceByDefault = Boolean(appState.preferences.showTraceByDefault);
-
-function taskLabel(task) {
-  const labels = {
-    vqa: "Visual question answering",
-    captioning: "Captioning",
-    grounding: "Grounding",
-    change_detection: "Change detection",
-    optical_sar: "Optical–SAR fusion",
-  };
-  return labels[task] || (task ? String(task).replaceAll("_", " ") : "Analysis");
-}
-
-function createElement(tagName, className, text) {
-  const element = document.createElement(tagName);
-  if (className) element.className = className;
-  if (text !== undefined) element.textContent = text;
-  return element;
-}
-
-function createButton(label, className, action, extra = {}) {
-  const button = createElement("button", className, label);
-  button.type = "button";
-  if (action) button.dataset.action = action;
-  Object.entries(extra).forEach(([key, value]) => {
-    button.dataset[key] = value;
+const $ = (s) => document.querySelector(s);
+const icon = (id) =>
+  `<svg aria-hidden="true"><use href="assets/icons.svg#${id}"/></svg>`;
+const esc = (value) =>
+  String(value).replace(
+    /[&<>"']/g,
+    (c) =>
+      ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[
+        c
+      ],
+  );
+const btn = (act, glyph, label = "", title = label, cls = "") =>
+  `<button type="button" class="${cls}" data-act="${act}" aria-label="${esc(title)}" title="${esc(title)}">${glyph ? icon(glyph) : ""}${label}</button>`;
+const date = (t) =>
+  new Date(t).toLocaleString(undefined, {
+    dateStyle: "medium",
+    timeStyle: "short",
   });
-  return button;
+const profile = {
+  name: "Explorer",
+  history: true,
+  reduced: false,
+  ...read("prefs", {}),
+};
+let events = read("events", []),
+  records = [],
+  health,
+  view,
+  current,
+  attachments = [],
+  mode = "auto",
+  question = "",
+  busy = false,
+  loading = false,
+  error = "",
+  timer,
+  request,
+  comparePosition = 50;
+const content = $("#content"),
+  dialog = $("#dialog");
+function toast(message) {
+  clearTimeout(timer);
+  $("#toast").textContent = message;
+  timer = setTimeout(() => ($("#toast").textContent = ""), 3500);
 }
-
-function updateBackendStatus(online, detail = "") {
-  appState.backendOnline = online;
-  const statusText = document.getElementById("system-status-text");
-  const statusPill = document.querySelector(".status-pill");
-  const workspaceStatus = document.getElementById("workspace-backend-status");
-  if (statusText) statusText.textContent = online ? "SYSTEM ONLINE" : "SERVICE OFFLINE";
-  if (statusPill) {
-    statusPill.classList.toggle("is-offline", !online);
-    statusPill.classList.remove("is-checking");
-    statusPill.title = detail || (online ? "FastAPI health check passed." : "FastAPI health check failed.");
+function persist(k, v) {
+  if (!write(k, v))
+    toast("Local storage unavailable. Changes apply to this tab only.");
+}
+function notify(message, id) {
+  events.unshift({ message, id, time: Date.now(), read: false });
+  events.length = Math.min(30, events.length);
+  persist("events", events);
+  badge();
+}
+function badge() {
+  const count = events.filter((e) => !e.read).length;
+  $("#bell").classList.toggle("unread", !!count);
+  $("#bell").setAttribute("aria-label", `Notifications, ${count} unread`);
+}
+function modal(title, html, cls = "") {
+  dialog.className = cls;
+  dialog.innerHTML = `<div class="row"><h2>${esc(title)}</h2>${btn("close", "x", "", "Close")}</div>${html}`;
+  dialog.setAttribute("aria-label", title);
+  if (!dialog.open) dialog.showModal();
+}
+function nav() {
+  const link = (key) =>
+    `<a href="#${key}" ${key === view ? 'aria-current="page"' : ""}>${icon(pages[key][1])}${pages[key][0]}</a>`;
+  const name = esc(profile.name);
+  $("#rail").innerHTML =
+    `<a href="#analysis" class="brand"><img src="assets/mark.svg" alt="">TerraVise</a>
+ <button class="new" data-act="new">${icon("plus")}New analysis<kbd>⌘ K</kbd></button>
+ <nav><small>Workspace</small>${["analysis", "library", "compare", "analytics"].map(link).join("")}
+ <small>Personal</small>${link("history")}${link("saved")}</nav>
+ <div class="foot">${link("guide")}${link("settings")}
+ <button class="profile" data-act="profile"><b class="avatar">${esc(Array.from(profile.name)[0].toUpperCase())}</b><span>${name}<em>Local profile</em></span>${icon("chevrons-up-down")}</button></div>`;
+  $("#page").textContent = pages[view][0];
+  document.title = pages[view][0] + " · TerraVise";
+  document.body.classList.toggle("reduced", profile.reduced);
+}
+function go(key) {
+  dialog.close();
+  if (location.hash === "#" + key) render();
+  else location.hash = key;
+}
+function render() {
+  const key = location.hash.slice(1);
+  view = Object.hasOwn(pages, key) ? key : "analysis";
+  document.body.dataset.view = view;
+  document.body.classList.remove("menu");
+  dialog.close();
+  nav();
+  draw();
+  window.scrollTo(0, 0);
+}
+function draw() {
+  if (view === "analysis") {
+    content.className = current ? "wrap result" : "home";
+    content.innerHTML = current ? report(current) : home();
+    const input = $("#question");
+    if (input) {
+      input.value = question;
+      resize(input);
+    }
+    return;
   }
-  if (workspaceStatus) workspaceStatus.textContent = online ? "Available" : "Unavailable";
+  content.className = "wrap";
+  const body = {
+    library,
+    compare,
+    settings,
+    history: list,
+    saved: list,
+    analytics,
+    guide,
+  }[view]();
+  content.innerHTML = `<h1>${pages[view][0]}</h1>${body}`;
+  if (view === "library") tiffCards();
+}
+function card(s) {
+  const i = scenes.indexOf(s);
+  return `<button class="scene" data-act="sample:${i}" title="Load ${s.title}"><img alt="" ${s.urls[0].endsWith(".tif") ? `data-tif="${i}"` : `src="${s.urls[0]}"`}>
+ <span class="jump">${icon("arrow-up-right")}</span><strong>${s.title}</strong><span class="meta">${s.source} · ${s.date}</span></button>`;
+}
+function home() {
+  return `<div class="hero"><div class="eyebrow">${icon("satellite")} Earth observation</div>
+ <h1>What would you like to explore?</h1>
+ ${composer()}</div>
+ <section class="examples"><div class="row"><h2>Try a sample</h2><a href="#library">View library ${icon("arrow-right")}</a></div>
+ <div class="cards">${scenes.slice(0, 3).map(card).join("")}</div>
+ <p class="credit">Imagery courtesy of NASA GIBS</p></section>`;
+}
+function disabled(task) {
+  if (task === "optical_sar" && health?.fusion_checkpoint === false)
+    return "Needs fusion checkpoint";
+  if (!measurements.includes(task) && health?.ai_dependencies === false)
+    return "Needs AI dependencies";
+  return "";
+}
+function attachmentRow(editable = true, items = attachments) {
+  return `<div class="attachments">${items
+    .map(
+      (a, i) => `<div class="tile">
+  <button data-act="zoom:${i}" title="Inspect ${esc(a.name)}"><img src="${a.src}" alt="${esc(a.name)}"></button>
+  <div><strong>${esc(a.name)}</strong><em>${a.width} × ${a.height}</em>
+  ${editable ? `<select data-mod="${i}" aria-label="Sensor for image ${i + 1}" ${busy || loading ? "disabled" : ""}><option>Optical</option><option ${a.modality === "SAR" ? "selected" : ""}>SAR</option></select>` : esc(a.modality)}</div>
+  ${editable && !busy && !loading ? btn("remove:" + i, "x", "", "Remove " + a.name) : ""}</div>`,
+    )
+    .join("")}</div>`;
+}
+function composer() {
+  const [name, glyph, desc, count] = modes[mode];
+  return `<div class="composer glass">
+ ${attachmentRow()}
+ ${loading ? '<p role="status">Preparing previews…</p>' : ""}
+ <textarea id="question" rows="1" maxlength="2000" aria-label="Analysis question" placeholder="${mode === "auto" ? "Ask about a satellite image or drop one here…" : desc + "…"}" ${busy ? "disabled" : ""}></textarea>
+ <div class="tools">
+ ${attachments.length < 2 ? btn("add", "paperclip", attachments.length ? "Add another" : "Add image", "Attach PNG, JPEG or GeoTIFF", "attach") : ""}
+ <button class="mode" data-act="mode">${icon(glyph)}${name}${icon("chevron-down")}</button>
+ ${busy ? btn("cancel", "x", "Stop") : btn("submit", "arrow-up", "", "Run analysis", "submit")}</div></div>
+ ${busy ? '<p class="notice" role="status">Analyzing imagery… First model load can take a few minutes.</p>' : ""}
+ ${error ? `<p class="notice warn" role="alert">${esc(error)}</p>` : disabled(mode) ? `<p class="notice">${disabled(mode)}. <a href="#guide">View setup</a></p>` : count ? `<p class="notice">${count === 2 ? (mode === "optical_sar" ? "One optical and one SAR image" : "Two aligned images · Before, then after") : "One image"} · ${desc}</p>` : ""}`;
+}
+function library() {
+  return `<p>Load a scene into Analysis or open a pair in Compare.</p>
+ ${["Earth observation", "Change over time", "Optical + SAR"]
+   .map(
+     (label, i) =>
+       `<section><h2>${label}</h2><div class="cards">${scenes
+         .filter(
+           (s) =>
+             s.task === ["", "difference", "optical_sar"][i] ||
+             (!i && s.urls.length === 1),
+         )
+         .map(card)
+         .join("")}</div></section>`,
+   )
+   .join("")}
+ <p>Terra MODIS imagery courtesy of <a href="assets/scenes/NASA-GIBS.txt">NASA GIBS</a>. Paired samples from the TerraVise collection.</p>`;
+}
+function compare() {
+  const [a, b] = attachments;
+  return `<p>Slide across two views of the same area. The viewer stretches both to the first image’s frame. Align your scenes before measuring change.</p>
+ <div class="glass panel">${attachmentRow()}
+ <div class="actions">${b ? btn("swap", "arrow-left-right", "Swap images") : btn("add", "paperclip", "Add images")}
+ ${b ? btn("use:difference", "layers-2", "Map differences") : ""}
+ ${a ? btn("back", "arrow-right", "Analyze") : ""}</div>
+ ${loading ? "Preparing previews…" : ""}
+ ${
+   b
+     ? `<div class="split" style="--pos:${comparePosition}%">
+ <img src="${b.src}" alt="Second image"><img src="${a.src}" alt="First image">
+ <div class="divider">${icon("move-horizontal")}</div>
+ <input type="range" value="${comparePosition}" aria-label="Reveal first image"></div>`
+     : ""
+ }
+ </div><section><h2>Try a comparison</h2><div class="cards">${scenes
+   .filter((s) => s.task === "difference")
+   .map(card)
+   .join("")}</div></section>`;
+}
+function report(r) {
+  const {
+    trace,
+    metrics,
+    answer,
+    confidence,
+    confidence_definition: definition,
+    evidence_image: src,
+  } = r.data;
+  const task = trace.task_detected;
+  return `<div class="row"><h1>${modes[task][0]}</h1>${btn("save:" + r.id, "bookmark", r.saved ? "Saved" : "Save", "Toggle saved report", r.saved ? "selected" : "")}</div>
+ <div class="request">${attachmentRow(false, r.inputs)}<p>${esc(r.question)}</p></div>
+ <article class="glass panel">
+ <div class="row"><h2>Findings</h2><em>${date(r.id)}</em></div>
+ <p class="answer">${esc(answer)}</p>
+ ${
+   metrics
+     ? `<div class="metrics">${Object.entries(metrics)
+         .map(([k, v]) => `<div><em>${esc(k)}</em>${esc(v)}</div>`)
+         .join("")}</div>`
+     : ""
+ }
+ ${src ? `<button class="evidence" data-act="evidence" aria-label="Inspect evidence"><img alt="Analysis evidence" src="${src}">${icon("maximize-2")}</button>` : ""}
+ <p>${confidence != null && src ? `<strong>Model score · ${confidence.toFixed(3)}</strong> &nbsp;` : ""}${esc(definition)}</p>
+ ${trace.warnings.map((w) => `<p class="warn">${esc(w)}</p>`).join("")}
+ <details ${profile.trace ? "open" : ""}><summary>Execution trace · ${(trace.latency_ms / 1000).toFixed(2)} s</summary>
+ <pre>${esc(JSON.stringify(trace, null, 2))}</pre></details>
+ <div class="actions">${btn("copy", "copy", "Copy answer")}${btn("export", "download", "Report")}${src ? btn("png", "image", "Evidence") : ""}</div>
+ </article><div class="actions">${btn("edit", "square-pen", r.live ? "Ask another question" : "Reuse question")}${btn("new", "plus", "New analysis")}</div>`;
+}
+function list() {
+  const saved = view === "saved";
+  const rows = records.filter((r) => !saved || r.saved);
+  return `<p>${saved ? "Bookmarked reports in this browser." : "Reports stored on this device. Original files are not retained."}</p>
+ ${
+   rows.length
+     ? `<input id="search" type="search" placeholder="Search questions, filenames and findings" aria-label="Search reports">
+ <div id="rows">${rows
+   .map(
+     (r) => `<div class="entry glass">
+ <button data-act="open:${r.id}"><img src="${r.inputs[0].src}" alt=""><span><strong>${esc(r.question)}</strong><em>${modes[r.data.trace.task_detected][0]} · ${date(r.id)}</em></span></button>
+ ${btn("save:" + r.id, "bookmark", "", "Toggle saved report", r.saved ? "selected" : "")}${btn("delete:" + r.id, "trash-2", "", "Delete report")}</div>`,
+   )
+   .join("")}</div><p id="empty" hidden>No matching reports</p>`
+     : empty(
+         saved
+           ? "Save a result to find it here."
+           : "Run an analysis to start your history.",
+       )
+ }`;
+}
+function empty(label) {
+  return `<div class="glass panel"><p>${label}</p><a href="#analysis">Open Analysis ${icon("arrow-right")}</a></div>`;
+}
+function analytics() {
+  if (!records.length)
+    return empty("Your first report will start this dashboard.");
+  const counts = {},
+    n = records.length;
+  let total = 0,
+    inputs = 0;
+  for (const r of records) {
+    const t = r.data.trace;
+    counts[t.task_detected] = (counts[t.task_detected] || 0) + 1;
+    total += t.latency_ms;
+    inputs += t.input_images;
+  }
+  return `<p>Based on reports stored in this browser, including saved results.</p>
+ <div class="panel glass"><div class="metrics"><div><em>Reports</em>${n}</div><div><em>Images processed</em>${inputs}</div><div><em>Mean runtime</em>${(total / n / 1000).toFixed(2)} s</div></div>
+ <h2>Tool usage</h2>${Object.entries(counts)
+   .map(
+     ([task, count]) =>
+       `<p class="row">${modes[task][0]}<strong>${count}</strong></p><meter min="0" max="${n}" value="${count}"></meter>`,
+   )
+   .join("")}
+ <div class="actions">${btn("csv", "download", "Export metrics")}</div></div>`;
+}
+function settings() {
+  return `<p>Local workspace preferences</p><div class="glass panel">
+ <div class="row">${esc(profile.name)}${btn("profile", "pencil", "Edit profile")}</div>
+ ${[
+   [
+     "history",
+     "Keep report history",
+     "Stores questions, previews and results on this browser. You can still save individual reports when off.",
+   ],
+   [
+     "trace",
+     "Expand execution traces",
+     "Show routing, model and timing details with every result.",
+   ],
+   [
+     "reduced",
+     "Reduce transparency",
+     "Use more opaque panels and a dimmer background.",
+   ],
+ ]
+   .map(
+     ([key, title, copy]) =>
+       `<label class="row setting"><span>${title}<em>${copy}</em></span><input type="checkbox" data-pref="${key}" ${profile[key] ? "checked" : ""}></label>`,
+   )
+   .join("")}
+ <div class="actions">${btn("health", "activity", "Check service")}${btn("clear", "trash-2", "Clear local reports")}</div></div>`;
+}
+function modeList() {
+  return Object.entries(modes)
+    .map(
+      ([task, [name, glyph, desc, count]]) =>
+        `<button class="option" data-act="use:${task}">${icon(glyph)}<span>${name}<em>${desc}${count ? " · " + count + " image" + (count === 2 ? "s" : "") : ""}${disabled(task) ? " · " + disabled(task) : ""}</em></span>${task === mode ? icon("check") : ""}</button>`,
+    )
+    .join("");
+}
+function guide() {
+  return `<p>Drop, paste or attach up to two PNG, JPEG or GeoTIFF files. Each can be up to 25 MiB and 25 megapixels. Files go to the analysis server for preview and processing.</p>
+ <div class="panel glass"><h2>Choose a tool</h2><p>Auto detect uses your question. Select a tool for a specific measurement or model. For fixed measurements and captions the question is an optional report label.</p>${modeList()}</div>
+ <section class="glass panel"><h2>Reading the evidence</h2>
+ <p>Visible green is a color threshold, not NDVI. Pixel differences include changes in lighting. Compare aligned images at the same scale. Model scores have different meanings across tools. Verify all predictions against the original imagery.</p>
+ <h2>Model setup</h2><p>On the server, install requirements-ai.txt for model inference. First use downloads public models. Fusion also requires models/optical_sar_fusion.pt. Image statistics, green cover and pixel difference work with the base installation.</p>
+ <a href="/docs">API documentation ${icon("arrow-up-right")}</a></section>`;
 }
 
-async function checkBackendHealth({ quiet = false } = {}) {
-  const statusText = document.getElementById("system-status-text");
-  const statusPill = document.querySelector(".status-pill");
-  if (statusText) statusText.textContent = "CHECKING SERVICE";
-  statusPill?.classList.add("is-checking");
-  statusPill?.classList.remove("is-offline");
+async function post(path, body, signal) {
+  const response = await fetch("/api/" + path, {
+    method: "POST",
+    body,
+    signal,
+  });
+  const data = await response.json();
+  if (!response.ok)
+    throw Error(data.error || data.detail?.[0]?.msg || "Request failed");
+  return data;
+}
+async function preview(file, modality = "Optical") {
+  if (!/\.(jpe?g|png|tiff?)$/i.test(file.name))
+    throw Error("Use a PNG, JPEG or GeoTIFF file.");
+  if (file.size > 25 * 1024 * 1024)
+    throw Error("Each image can be up to 25 MiB.");
+  const body = new FormData();
+  body.append("image", file);
+  body.append("modality", modality);
+  return { ...(await post("preview", body)), name: file.name, file, modality };
+}
+async function sampleFile(url) {
+  const res = await fetch(url);
+  if (!res.ok) throw Error("Sample unavailable. Try another image.");
+  return new File([await res.blob()], url.split("/").pop());
+}
+async function tiffCards() {
+  for (const img of document.querySelectorAll("[data-tif]")) {
+    try {
+      img.src = (
+        await preview(await sampleFile(scenes[img.dataset.tif].urls[0]))
+      ).src;
+    } catch {
+      img.alt = "Preview unavailable";
+    }
+  }
+}
+async function attach(files, scene) {
+  if (loading || busy) return;
+  const before = scene ? [] : attachments;
+  if (!scene && before.length + files.length > 2)
+    return toast("Use at most two images. Remove one to replace it.");
+  const start = view;
+  loading = true;
+  error = "";
+  if (view === "analysis" || view === "compare") draw();
   try {
-    const response = await fetch(`${window.VIGYAAN_API_BASE}/api/health`, { method: "GET" });
-    const payload = await response.json();
-    if (!response.ok || payload.status !== "ok") throw new Error(payload.detail || "Health check failed.");
-    updateBackendStatus(true, `${payload.service || "FastAPI"} is available.`);
-    if (!quiet) {
-      recordNotification("Backend health check passed.", "success");
-      showToast("Backend is available.", "success");
+    if (scene) files = await Promise.all(scene.urls.map(sampleFile));
+    const next = await Promise.all(
+      Array.from(files, (file, i) =>
+        preview(
+          file,
+          (scene?.task || mode) === "optical_sar" && before.length + i === 1
+            ? "SAR"
+            : "Optical",
+        ),
+      ),
+    );
+    attachments = [...before, ...next];
+    current = null;
+    if (scene) {
+      mode = scene.task;
+      question = modes[mode][2] + " · " + scene.title;
     }
+    if (view === start && (!["analysis", "compare"].includes(view) || scene))
+      go(scene?.task === "difference" ? "compare" : "analysis");
+  } catch (e) {
+    toast(e.message);
+  } finally {
+    loading = false;
+    if (["analysis", "compare"].includes(view)) draw();
+  }
+}
+function download(url, name) {
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = "terravise-" + name;
+  a.click();
+}
+function fileExport(text, name, type) {
+  const url = URL.createObjectURL(new Blob([text], { type }));
+  download(url, name);
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
+}
+async function storeReport(r) {
+  try {
+    await reports("put", r);
+    records = [...records.filter((x) => x.id !== r.id), r].sort(
+      (a, b) => b.id - a.id,
+    );
     return true;
-  } catch (error) {
-    updateBackendStatus(false, error.message || "Could not reach the local FastAPI service.");
-    if (!quiet) {
-      recordNotification("Backend health check failed. Start the FastAPI app and try again.", "error");
-      showToast("Backend is unavailable. Start the FastAPI app and retry.", "error");
-    }
+  } catch {
+    toast("Unable to save locally. Download the report to keep a copy.");
     return false;
   }
 }
-
-function saveHistory(item) {
-  appState.history = [item, ...appState.history].slice(0, MAX_HISTORY_ITEMS);
-  try {
-    window.localStorage.setItem(HISTORY_KEY, JSON.stringify(appState.history));
-  } catch (_error) {
-    showToast("This browser could not save query history. The analysis result is still available.", "warning");
-  }
-  updateWorkspaceSummary();
-}
-
-function savePreferences() {
-  try {
-    window.localStorage.setItem(PREFERENCES_KEY, JSON.stringify(appState.preferences));
-  } catch (_error) {
-    showToast("This browser could not save your preferences.", "warning");
-  }
-}
-
-function updateWorkspaceSummary() {
-  const count = document.getElementById("workspace-analysis-count");
-  const lastTask = document.getElementById("workspace-last-task");
-  if (count) count.textContent = String(appState.history.length);
-  if (lastTask) lastTask.textContent = appState.history[0] ? taskLabel(appState.history[0].task) : "None yet";
-}
-
-function showToast(message, kind = "info") {
-  const toast = document.getElementById("app-toast");
-  if (!toast) return;
-  toast.textContent = message;
-  toast.dataset.kind = kind;
-  toast.hidden = false;
-  window.clearTimeout(appState.toastTimer);
-  appState.toastTimer = window.setTimeout(() => {
-    toast.hidden = true;
-  }, 4200);
-}
-
-function recordNotification(message, kind = "info") {
-  appState.notifications.unshift({ message, kind, createdAt: new Date().toISOString() });
-  appState.notifications = appState.notifications.slice(0, MAX_NOTIFICATIONS);
-  renderNotifications();
-}
-
-function renderNotifications() {
-  const list = document.getElementById("notification-list");
-  const empty = document.getElementById("notifications-empty");
-  const count = document.getElementById("notification-count");
-  if (!list) return;
-  list.replaceChildren();
-  if (empty) empty.hidden = appState.notifications.length > 0;
-  if (count) {
-    count.hidden = appState.notifications.length === 0;
-    count.textContent = appState.notifications.length > 9 ? "9+" : String(appState.notifications.length);
-  }
-  appState.notifications.forEach((item) => {
-    const row = createElement("li", `notification-item is-${item.kind}`);
-    row.append(createElement("span", "notification-mark", item.kind === "error" ? "!" : "•"));
-    const copy = createElement("div", "notification-copy");
-    copy.append(createElement("p", "", item.message));
-    copy.append(createElement("time", "", new Date(item.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })));
-    row.append(copy);
-    list.append(row);
-  });
-}
-
-function setPopover(button, panel, open) {
-  if (!button || !panel) return;
-  panel.hidden = !open;
-  button.setAttribute("aria-expanded", String(open));
-}
-
-function closePopovers() {
-  setPopover(document.getElementById("notifications-button"), document.getElementById("notifications-popover"), false);
-  setPopover(document.getElementById("workspace-info-button"), document.getElementById("workspace-info-popover"), false);
-}
-
-function wirePopovers() {
-  const pairs = [
-    [document.getElementById("notifications-button"), document.getElementById("notifications-popover")],
-    [document.getElementById("workspace-info-button"), document.getElementById("workspace-info-popover")],
-  ];
-  pairs.forEach(([button, panel]) => {
-    button?.addEventListener("click", () => {
-      const open = button.getAttribute("aria-expanded") !== "true";
-      closePopovers();
-      setPopover(button, panel, open);
-    });
-  });
-  document.getElementById("clear-notifications")?.addEventListener("click", () => {
-    appState.notifications = [];
-    renderNotifications();
-  });
-  document.addEventListener("click", (event) => {
-    if (!event.target.closest(".popover-anchor")) closePopovers();
-  });
-  document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape") closePopovers();
-  });
-  document.querySelectorAll("[data-open-view]").forEach((button) => {
-    button.addEventListener("click", () => {
-      showView(button.dataset.openView);
-      closePopovers();
-    });
-  });
-}
-
-function buildReportDownload() {
-  if (!appState.report) {
-    showToast("Run an analysis first to create a report.", "info");
+async function run() {
+  const count = modes[mode][3];
+  error = !attachments.length
+    ? "Attach an image or select a sample below."
+    : count && attachments.length !== count
+      ? `This tool requires ${count === 2 ? "two images" : "one image"}.`
+      : !question.trim() && ["auto", "vqa", "grounding"].includes(mode)
+        ? "Enter a question or select a measurement."
+        : disabled(mode);
+  if (error) {
+    draw();
     return;
   }
-  const blob = new Blob([JSON.stringify(appState.report, null, 2)], { type: "application/json" });
-  const url = URL.createObjectURL(blob);
-  const link = createElement("a");
-  link.href = url;
-  link.download = "satquery_report.json";
-  document.body.append(link);
-  link.click();
-  link.remove();
-  window.setTimeout(() => URL.revokeObjectURL(url), 0);
-  recordNotification("Downloaded satquery_report.json.", "success");
-  showToast("Report downloaded.", "success");
+  const query = question.trim() || modes[mode][2];
+  const body = new FormData();
+  body.append("task", mode);
+  body.append("query", query);
+  attachments.forEach((a, i) => {
+    body.append("image" + (i + 1), a.file);
+    body.append("modality" + (i + 1), a.modality);
+  });
+  busy = true;
+  draw();
+  request = new AbortController();
+  try {
+    const data = await post("ask", body, request.signal);
+    if (!data.evidence_image && data.trace.task_detected === "optical_sar")
+      throw Error(data.answer);
+    current = {
+      data,
+      question: query,
+      id: Date.now(),
+      inputs: attachments.map(({ file, ...rest }) => rest),
+      saved: false,
+    };
+    if (profile.history) await storeReport(current);
+    current.live = true;
+    notify(modes[data.trace.task_detected][0] + " complete", current.id);
+    window.scrollTo(0, 0);
+  } catch (e) {
+    if (e.name !== "AbortError") {
+      error = e.message;
+      notify("Analysis failed · " + error);
+    } else error = "Stopped waiting. Server processing may continue.";
+  } finally {
+    busy = false;
+    if (["analysis", "compare", "history", "analytics", "saved"].includes(view))
+      draw();
+  }
 }
-
-function wireAskForm() {
-  const form = document.getElementById("ask-form");
-  const input = document.getElementById("ask-input");
-  const answerBox = document.getElementById("ask-answer");
-  const answerQuestion = document.getElementById("ask-answer-question");
-  const answerText = document.getElementById("ask-answer-text");
-  const answerClose = document.getElementById("ask-answer-close");
-  const imageInput = document.getElementById("ask-images");
-  const fileSummary = document.getElementById("file-summary");
-  const compatibilityStatus = document.getElementById("compatibility-status");
-  const modalityControls = document.getElementById("modality-controls");
-  const modalityA = document.getElementById("modality-a");
-  const modalityB = document.getElementById("modality-b");
-  const confidenceSection = document.getElementById("ask-confidence-section");
-  const confidenceText = document.getElementById("ask-confidence-text");
-  const evidenceSection = document.getElementById("ask-evidence-section");
-  const evidenceImage = document.getElementById("ask-answer-evidence");
-  const evidenceEmpty = document.getElementById("ask-evidence-empty");
-  const traceWrap = document.getElementById("ask-answer-trace-wrap");
-  const traceText = document.getElementById("ask-answer-trace");
-  const reportDownload = document.getElementById("ask-report-download");
-  if (!form || !input) return;
-
-  function showAnswer(question, text) {
-    if (!answerBox) return;
-    answerQuestion.textContent = question;
-    answerText.textContent = text;
-    confidenceSection.hidden = true;
-    evidenceSection.hidden = true;
-    evidenceImage.hidden = true;
-    evidenceImage.removeAttribute("src");
-    evidenceEmpty.hidden = true;
-    traceWrap.hidden = true;
-    reportDownload.hidden = true;
-    answerBox.hidden = false;
-  }
-
-  function updateImageCompatibility() {
-    const count = imageInput?.files.length || 0;
-    const usedCount = Math.min(count, 2);
-    const selectedModalities = [modalityA?.value || "Optical", modalityB?.value || "Optical"];
-
-    if (fileSummary) {
-      fileSummary.textContent = count === 0
-        ? "Upload 1 image, or 2 for change/fusion"
-        : `${usedCount} image${usedCount === 1 ? "" : "s"} selected${count > 2 ? " (first two will be used)" : ""}`;
-    }
-    if (modalityControls) modalityControls.hidden = count < 2;
-    if (!compatibilityStatus) return;
-
-    if (count === 0) {
-      compatibilityStatus.textContent = "Select an image to see compatible analyses.";
-    } else if (count === 1) {
-      compatibilityStatus.textContent = `1 ${selectedModalities[0]} image selected — ready for VQA, Captioning, or Grounding.`;
-    } else if (selectedModalities.slice(0, 2).includes("Optical") && selectedModalities.slice(0, 2).includes("SAR")) {
-      compatibilityStatus.textContent = "2 images (Optical + SAR) — ready for Sensor Fusion.";
-    } else {
-      compatibilityStatus.textContent = "2 images selected — ready for Change Detection. Choose Optical + SAR for Sensor Fusion.";
-    }
-    if (count > 2) compatibilityStatus.textContent += " The first two selected will be used.";
-  }
-
-  imageInput?.addEventListener("change", updateImageCompatibility);
-  [modalityA, modalityB].forEach((select) => select?.addEventListener("change", updateImageCompatibility));
-  updateImageCompatibility();
-
-  answerClose?.addEventListener("click", () => {
-    answerBox.hidden = true;
-    input.focus();
-  });
-  reportDownload?.addEventListener("click", buildReportDownload);
-
-  form.addEventListener("submit", async (event) => {
-    event.preventDefault();
-    const query = input.value.trim();
-    if (!query) {
-      input.focus();
-      showToast("Enter a question to start an analysis.", "warning");
-      return;
-    }
-
-    showAnswer(query, "Analyzing image…");
-    const submitButton = form.querySelector("button[type='submit']");
-    submitButton.disabled = true;
-    form.setAttribute("aria-busy", "true");
-
-    try {
-      const body = new FormData();
-      body.append("query", query);
-      if (imageInput?.files[0]) body.append("image1", imageInput.files[0]);
-      if (imageInput?.files[1]) body.append("image2", imageInput.files[1]);
-      body.append("modality1", modalityA?.value || appState.preferences.defaultModality);
-      body.append("modality2", modalityB?.value || "Optical");
-
-      const response = await fetch(`${window.VIGYAAN_API_BASE}/api/ask`, { method: "POST", body });
-      const data = await response.json();
-      if (!response.ok) {
-        const message = data.error || "The analysis could not be completed. Check the image and try again.";
-        showAnswer(query, message);
-        saveHistory({ query, task: "request", answer: message, success: false, createdAt: new Date().toISOString() });
-        recordNotification(message, "error");
-        showToast("Analysis needs attention. See the result panel for details.", "error");
-        return;
-      }
-
-      const answer = data.answer || "Analysis completed.";
-      const confidenceDefinition = data.confidence_definition || "No confidence explanation was returned.";
-      const trace = data.trace || {};
-      showAnswer(query, answer);
-      confidenceText.textContent = data.confidence !== null && data.confidence !== undefined
-        ? `${Number(data.confidence).toFixed(3)} — ${confidenceDefinition}`
-        : `Not reported — ${confidenceDefinition}`;
-      confidenceSection.hidden = false;
-
-      evidenceSection.hidden = false;
-      if (data.evidence_image) {
-        evidenceImage.src = data.evidence_image;
-        evidenceImage.hidden = false;
-        evidenceEmpty.hidden = true;
-      } else {
-        evidenceImage.hidden = true;
-        evidenceEmpty.textContent = "No visual evidence was returned for this analysis.";
-        evidenceEmpty.hidden = false;
-      }
-      traceText.textContent = JSON.stringify(trace, null, 2);
-      traceWrap.hidden = false;
-      traceWrap.open = Boolean(appState.preferences.showTraceByDefault);
-
-      appState.report = {
-        answer,
-        confidence: data.confidence ?? null,
-        confidence_definition: confidenceDefinition,
-        execution_trace: trace,
-      };
-      reportDownload.hidden = false;
-
-      saveHistory({
-        query,
-        task: trace.task_detected || "analysis",
-        answer,
-        success: true,
-        confidence: data.confidence ?? null,
-        modelUsed: trace.model_used || "Unknown",
-        latencyMs: trace.latency_ms ?? null,
-        createdAt: new Date().toISOString(),
-      });
-      recordNotification(`${taskLabel(trace.task_detected)} completed.`, "success");
-      showToast("Analysis complete.", "success");
-      input.value = "";
-    } catch (error) {
-      console.error("TerraVise request failed:", error);
-      const message = "Couldn't reach the analysis service. Check that FastAPI is running, then retry.";
-      showAnswer(query, message);
-      saveHistory({ query, task: "connection", answer: message, success: false, createdAt: new Date().toISOString() });
-      recordNotification("Could not reach the analysis service.", "error");
-      showToast(message, "error");
-    } finally {
-      submitButton.disabled = false;
-      form.removeAttribute("aria-busy");
-    }
-  });
-
-  document.querySelectorAll("[data-prompt]").forEach((button) => {
-    button.addEventListener("click", () => {
-      input.value = button.dataset.prompt;
-      input.focus();
-      showToast("Prompt added. Attach an image, then submit it.", "info");
+async function check(show = false) {
+  const previous = health?.status;
+  try {
+    const res = await fetch("/api/health", {
+      signal: AbortSignal.timeout(6000),
     });
-  });
-}
-
-function appendParagraph(parent, text, className = "view-copy") {
-  parent.append(createElement("p", className, text));
-}
-
-function promptButton(prompt, label = "Use prompt") {
-  const button = createButton(label, "view-prompt-button", "prompt", { prompt });
-  return button;
-}
-
-function renderPromptList(parent, prompts) {
-  const list = createElement("div", "view-prompt-list");
-  prompts.forEach((item) => {
-    const row = createElement("div", "view-prompt-row");
-    const copy = createElement("p", "", item.prompt);
-    row.append(copy, promptButton(item.prompt, item.label || "Use prompt"));
-    list.append(row);
-  });
-  parent.append(list);
-}
-
-function appendViewSection(parent, title, copy) {
-  const section = createElement("section", "workspace-section");
-  section.append(createElement("h2", "", title));
-  if (copy) appendParagraph(section, copy);
-  parent.append(section);
-  return section;
-}
-
-function renderHome(parent) {
-  const section = appendViewSection(parent, "Start an image analysis", "Choose a workflow, add the required image files, then submit a question in Chat.");
-  renderPromptList(section, [
-    { label: "Ask about one image", prompt: "How many buildings are visible in this satellite image?" },
-    { label: "Compare two images", prompt: "What changed between these two satellite images?" },
-    { label: "Combine optical and SAR", prompt: "Use the optical and SAR images together to describe the land cover." },
-  ]);
-  const actions = createElement("div", "view-actions");
-  actions.append(createButton("Check backend", "secondary-action", "check-health"));
-  parent.append(actions);
-}
-
-function renderExplore(parent) {
-  const section = appendViewSection(parent, "Suggested questions", "These prompts are shortcuts into the existing VQA, captioning, grounding, and paired-image workflows.");
-  renderPromptList(section, SUGGESTED_PROMPTS);
-}
-
-function renderThematicPrompts(parent, prompts) {
-  const section = appendViewSection(parent, "Try a question", "These questions need an uploaded image. The model answers from visible image content and does not query live weather or map services.");
-  renderPromptList(section, prompts.map((prompt) => ({ prompt })));
-}
-
-function renderSatellite(parent) {
-  const section = appendViewSection(parent, "Choose an image workflow", "The backend supports one-image analysis, two-image change detection, and optical–SAR fusion through the existing /api/ask endpoint.");
-  renderPromptList(section, [
-    { label: "Single-image VQA", prompt: "How many buildings are visible in this satellite image?" },
-    { label: "Ground an object", prompt: "Highlight the river in this satellite image." },
-    { label: "Change detection (2 images)", prompt: "What changed between these two satellite images?" },
-    { label: "Optical–SAR fusion (2 images)", prompt: "Use the optical and SAR images together to describe land cover." },
-  ]);
-  appendParagraph(section, "For two images, set each image’s modality in the upload drawer. Fusion requires one Optical and one SAR image; change detection compares a pair of images.", "view-note");
-}
-
-function renderResearch(parent) {
-  const section = appendViewSection(parent, "Analysis report", "A JSON report contains the answer, confidence definition, and execution trace from the most recent successful analysis in this page.");
-  const download = createButton("Download satquery_report.json", "secondary-action", "download-report");
-  download.disabled = !appState.report;
-  section.append(download);
-  if (!appState.report) appendParagraph(section, "Run an analysis in Chat to enable the report download.", "view-empty-state");
-  else appendParagraph(section, `Latest answer: ${appState.report.answer}`, "view-report-summary");
-}
-
-function renderKnowledge(parent) {
-  const section = appendViewSection(parent, "Supported analysis tools", "Upload image data before asking a question. Results include an answer, confidence explanation, visual evidence when available, and an execution trace.");
-  const list = createElement("ul", "capability-list");
-  [
-    ["Visual question answering", "Ask a question about one uploaded image."],
-    ["Captioning", "Generate a short description of one uploaded image."],
-    ["Grounding", "Locate a text-described region with CLIP patch similarity."],
-    ["Change detection", "Compare two uploaded images."],
-    ["Optical–SAR fusion", "Analyze an Optical + SAR pair when the fusion checkpoint is installed."],
-  ].forEach(([title, detail]) => {
-    const item = createElement("li", "capability-item");
-    item.append(createElement("strong", "", title), createElement("span", "", detail));
-    list.append(item);
-  });
-  section.append(list);
-}
-
-function renderAnalytics(parent) {
-  const section = appendViewSection(parent, "This browser", "Counts use locally saved question metadata only. Uploaded image files are never stored in history.");
-  const counts = appState.history.reduce((result, item) => {
-    const key = item.task || "analysis";
-    result[key] = (result[key] || 0) + 1;
-    return result;
-  }, {});
-  const summary = createElement("dl", "analytics-list");
-  const rows = [
-    ["Saved queries", String(appState.history.length)],
-    ["Completed analyses", String(appState.history.filter((item) => item.success).length)],
-    ["Most recent task", appState.history[0] ? taskLabel(appState.history[0].task) : "None yet"],
-    ["Last response time", appState.history[0]?.latencyMs != null ? `${Number(appState.history[0].latencyMs).toFixed(0)} ms` : "Not available"],
-  ];
-  rows.forEach(([label, value]) => {
-    const row = createElement("div", "analytics-row");
-    row.append(createElement("dt", "", label), createElement("dd", "", value));
-    summary.append(row);
-  });
-  section.append(summary);
-  const taskSection = appendViewSection(parent, "Tool usage", "Number of saved queries by detected route.");
-  const taskList = createElement("ul", "usage-list");
-  const entries = Object.entries(counts);
-  if (!entries.length) taskList.append(createElement("li", "view-empty-state", "No queries have been saved in this browser yet."));
-  entries.forEach(([task, count]) => taskList.append(createElement("li", "", `${taskLabel(task)}: ${count}`)));
-  taskSection.append(taskList);
-}
-
-function renderHistory(parent) {
-  const section = appendViewSection(parent, "Recent questions", "Choose a saved question to put it back in Chat. Image files are not saved.");
-  if (!appState.history.length) {
-    appendParagraph(section, "Your submitted questions will appear here after the first analysis.", "view-empty-state");
-    return;
+    if (!res.ok) throw Error();
+    health = await res.json();
+  } catch {
+    health = { status: "offline" };
   }
-  const list = createElement("ul", "history-list");
-  appState.history.slice(0, 30).forEach((item) => {
-    const row = createElement("li", "history-item");
-    const copy = createElement("div", "history-copy");
-    copy.append(createElement("p", "history-question", item.query));
-    const meta = [taskLabel(item.task), new Date(item.createdAt).toLocaleString()];
-    if (item.success) meta.push("Completed");
-    else meta.push("Needs attention");
-    copy.append(createElement("p", "history-meta", meta.join(" · ")));
-    row.append(copy, createButton("Use question", "secondary-action", "history-prompt", { prompt: item.query }));
-    list.append(row);
-  });
-  section.append(list);
-  section.append(createButton("Clear saved history", "quiet-action", "clear-history"));
+  const online = health.status === "ok";
+  $("#status").textContent = online ? "System online" : "Offline";
+  $("#status").className = online ? "online" : "";
+  if (previous && previous !== health.status)
+    notify(online ? "Service restored" : "Service offline");
+  if (show)
+    modal(
+      "System status",
+      `<p>${online ? "Analysis API connected" : "Could not reach the server."}</p>${online ? `<p>AI packages · ${health.ai_dependencies ? "Installed" : "Unavailable"}<br>Fusion checkpoint · ${health.fusion_checkpoint ? "Present" : "Unavailable"}</p><em>Public model weights load on first use.</em>` : ""}<div class="actions">${btn("health", "refresh-cw", "Check again")}<a href="#guide">Field guide</a></div>`,
+    );
 }
-
-function renderSettings(parent) {
-  const section = appendViewSection(parent, "Analysis preferences", "Preferences are stored in this browser only.");
-  const settings = createElement("div", "settings-list");
-
-  const modalityRow = createElement("label", "setting-row");
-  const modalityCopy = createElement("span", "setting-copy");
-  modalityCopy.append(createElement("strong", "", "Default image modality"), createElement("small", "", "Used for new uploads until you change the modality in the upload drawer."));
-  const modalitySelect = document.createElement("select");
-  modalitySelect.id = "setting-default-modality";
-  ["Optical", "SAR"].forEach((value) => {
-    const option = createElement("option", "", value);
-    option.value = value;
-    option.selected = appState.preferences.defaultModality === value;
-    modalitySelect.append(option);
-  });
-  modalityRow.append(modalityCopy, modalitySelect);
-  settings.append(modalityRow);
-
-  settings.append(createPreferenceToggle(
-    "Reduce decorative motion",
-    "Apply reduced-motion styles to the workspace.",
-    "reduceMotion",
-  ));
-  settings.append(createPreferenceToggle(
-    "Open execution trace after each result",
-    "Show the trace details expanded when an analysis completes.",
-    "showTraceByDefault",
-  ));
-  section.append(settings);
-  appendParagraph(section, "Saved history includes your question and a short answer summary. Uploaded image contents are not stored in browser history.", "privacy-note");
-
-  const actions = createElement("div", "view-actions");
-  const healthButton = createButton("Check backend connection", "secondary-action", "check-health");
-  const clearButton = createButton("Clear saved history", "quiet-action", "clear-history");
-  actions.append(healthButton, clearButton);
-  section.append(actions);
-
-  modalitySelect.addEventListener("change", () => {
-    appState.preferences.defaultModality = modalitySelect.value;
-    savePreferences();
-    const modalityA = document.getElementById("modality-a");
-    const modalityB = document.getElementById("modality-b");
-    if (modalityA) modalityA.value = modalitySelect.value;
-    if (modalityB) modalityB.value = modalitySelect.value;
-    showToast(`Default modality set to ${modalitySelect.value}.`, "success");
-  });
+function reset() {
+  attachments = [];
+  mode = "auto";
+  error = question = "";
+  current = null;
+  go("analysis");
 }
-
-function createPreferenceToggle(title, description, key) {
-  const row = createElement("label", "setting-row");
-  const copy = createElement("span", "setting-copy");
-  copy.append(createElement("strong", "", title), createElement("small", "", description));
-  const checkbox = document.createElement("input");
-  checkbox.type = "checkbox";
-  checkbox.checked = Boolean(appState.preferences[key]);
-  checkbox.addEventListener("change", () => {
-    appState.preferences[key] = checkbox.checked;
-    savePreferences();
-    if (key === "reduceMotion") document.body.classList.toggle("reduce-motion", checkbox.checked);
-    showToast(`${title} ${checkbox.checked ? "enabled" : "disabled"}.`, "success");
-  });
-  row.append(copy, checkbox);
-  return row;
+function confirmation(label, act) {
+  modal(
+    label,
+    `<p>This removes the selected reports and their evidence from this browser. This cannot be undone.</p><div class="actions">${btn("close", "", "Cancel")}${btn(act, "trash-2", "Delete")}</div>`,
+  );
 }
-
-function renderViewContent(view) {
-  const content = document.getElementById("workspace-view-content");
-  if (!content) return;
-  content.replaceChildren();
-  const renderers = {
-    home: renderHome,
-    explore: renderExplore,
-    geography: (target) => renderThematicPrompts(target, [
-      "Which land-cover types are visible in this image?",
-      "Is there a river or coastline in the image?",
-      "What roads, buildings, or other infrastructure can you see?",
-    ]),
-    environment: (target) => renderThematicPrompts(target, [
-      "What vegetation or natural habitat is visible in this satellite image?",
-      "Are there visible signs of flooding or wildfire impact?",
-      "Describe the visible water and land-cover features.",
-    ]),
-    satellite: renderSatellite,
-    research: renderResearch,
-    knowledge: renderKnowledge,
-    analytics: renderAnalytics,
-    history: renderHistory,
-    settings: renderSettings,
-  };
-  (renderers[view] || renderHome)(content);
-}
-
-function showView(view) {
-  const chat = view === "chat";
-  const workspace = document.getElementById("workspace-view");
-  const canvasContent = document.querySelector(".canvas-content");
-  const leftStack = document.querySelector(".left-stack");
-  const rightStack = document.querySelector(".right-stack");
-  document.querySelectorAll(".nav-link").forEach((link) => {
-    const active = link.dataset.view === view;
-    link.classList.toggle("active", active);
-    if (active) link.setAttribute("aria-current", "page");
-    else link.removeAttribute("aria-current");
-  });
-  if (workspace) workspace.hidden = chat;
-  if (leftStack) leftStack.hidden = !chat;
-  if (rightStack) rightStack.hidden = !chat;
-  if (!chat) document.getElementById("ask-answer").hidden = true;
-  canvasContent?.classList.toggle("has-workspace-view", !chat);
-
-  if (!chat) {
-    const copy = VIEW_COPY[view] || VIEW_COPY.home;
-    document.getElementById("workspace-view-title").textContent = copy[0];
-    document.getElementById("workspace-view-summary").textContent = copy[1];
-    renderViewContent(view);
-    workspace?.focus({ preventScroll: true });
-  } else {
-    document.getElementById("ask-input")?.focus({ preventScroll: true });
-  }
-}
-
-function wireNav() {
-  document.querySelectorAll(".nav-link").forEach((link) => {
-    link.addEventListener("click", (event) => {
-      event.preventDefault();
-      showView(link.dataset.view);
-      closePopovers();
-    });
-  });
-  document.getElementById("workspace-chat-button")?.addEventListener("click", () => showView("chat"));
-
-  document.getElementById("workspace-view-content")?.addEventListener("click", async (event) => {
-    const button = event.target.closest("[data-action]");
-    if (!button) return;
-    switch (button.dataset.action) {
-      case "prompt": {
-        const input = document.getElementById("ask-input");
-        input.value = button.dataset.prompt;
-        showView("chat");
-        input.focus();
-        showToast("Prompt added. Attach the required image file, then submit it.", "info");
-        break;
+async function action(code) {
+  const [key, arg] = code.split(":");
+  const id = Number(arg);
+  const item =
+    records.find((r) => r.id === id) || (current?.id === id ? current : null);
+  if (
+    (busy || loading) &&
+    [
+      "new",
+      "sample",
+      "submit",
+      "add",
+      "open",
+      "remove",
+      "swap",
+      "edit",
+      "use",
+      "mode",
+    ].includes(key)
+  )
+    return toast("Wait for the current request to finish.");
+  switch (key) {
+    case "new":
+      reset();
+      break;
+    case "back":
+    case "edit":
+      if (current && !current.live) attachments = [];
+      if (key === "edit") {
+        question = current.live ? "" : current.question;
+        mode = current.live ? "auto" : current.data.trace.task_detected;
       }
-      case "check-health":
-        await checkBackendHealth();
-        break;
-      case "download-report":
-        buildReportDownload();
-        break;
-      case "history-prompt": {
-        const input = document.getElementById("ask-input");
-        input.value = button.dataset.prompt;
-        showView("chat");
-        input.focus();
-        showToast("Saved question added. Attach an image before submitting.", "info");
-        break;
-      }
-      case "clear-history":
-        if (window.confirm("Clear saved questions from this browser?")) {
-          appState.history = [];
-          window.localStorage.removeItem(HISTORY_KEY);
-          updateWorkspaceSummary();
-          showView("history");
-          showToast("Saved history cleared.", "success");
-        }
-        break;
-      default:
-        break;
+      current = null;
+      error = "";
+      go("analysis");
+      break;
+    case "close":
+      dialog.close();
+      break;
+    case "mode":
+      modal("Analysis tool", modeList());
+      break;
+    case "use":
+      if (current && !current.live) attachments = [];
+      if (question.startsWith(modes[mode][2] + " · ")) question = "";
+      mode = arg;
+      current = null;
+      error = "";
+      go("analysis");
+      break;
+    case "sample":
+      await attach([], scenes[id]);
+      break;
+    case "add": {
+      const file = document.createElement("input");
+      file.type = "file";
+      file.multiple = attachments.length === 0;
+      file.accept = ".jpg,.jpeg,.png,.tif,.tiff";
+      file.onchange = () => attach(file.files);
+      file.click();
+      break;
     }
-  });
+    case "remove":
+      attachments.splice(id, 1);
+      error = "";
+      draw();
+      break;
+    case "swap":
+      attachments.reverse();
+      comparePosition = 50;
+      draw();
+      break;
+    case "submit":
+      await run();
+      break;
+    case "cancel":
+      request?.abort();
+      break;
+    case "zoom":
+    case "evidence": {
+      const a =
+        key === "zoom"
+          ? (view === "analysis" && current ? current.inputs : attachments)[id]
+          : { src: current.data.evidence_image, name: "Evidence" };
+      modal(a.name, `<img src="${a.src}" alt="${esc(a.name)}">`, "viewer");
+      break;
+    }
+    case "open":
+      if (item) {
+        current = item;
+        current.live = false;
+        go("analysis");
+      } else toast("Report no longer available.");
+      break;
+    case "save": {
+      const saved = !item.saved;
+      if (!saved && !profile.history) {
+        confirmation("Remove saved report?", "erase:" + id);
+        break;
+      }
+      if (await storeReport({ ...item, saved })) {
+        if (current?.id === id) current.saved = saved;
+        draw();
+        toast(saved ? "Report saved" : "Removed from saved reports");
+      }
+      break;
+    }
+    case "delete":
+      confirmation("Delete report?", "erase:" + id);
+      break;
+    case "clear":
+      confirmation("Delete all local reports?", "erase");
+      break;
+    case "erase":
+      if (arg) await reports("delete", id);
+      else await reports("clear");
+      records = records.filter((r) => arg && r.id !== id);
+      if (!arg || current?.id === id) current = null;
+      events = events.filter((e) => !e.id || (arg && e.id !== id));
+      persist("events", events);
+      badge();
+      dialog.close();
+      draw();
+      break;
+    case "copy":
+      await navigator.clipboard.writeText(current.data.answer);
+      toast("Answer copied");
+      break;
+    case "export":
+      fileExport(
+        JSON.stringify(
+          {
+            ...current.data,
+            query: current.question,
+            inputs: current.inputs.map(({ src, ...meta }) => meta),
+          },
+          null,
+          2,
+        ),
+        current.id + ".json",
+        "application/json",
+      );
+      break;
+    case "csv":
+      fileExport(
+        [
+          "time,task,images,latency_ms",
+          ...records.map(({ data: { trace: t } }) =>
+            [
+              t.timestamp_utc,
+              t.task_detected,
+              t.input_images,
+              t.latency_ms,
+            ].join(","),
+          ),
+        ].join("\n"),
+        "metrics.csv",
+        "text/csv",
+      );
+      break;
+    case "png":
+      download(current.data.evidence_image, current.id + ".png");
+      break;
+    case "health":
+      await check(true);
+      break;
+    case "profile":
+      modal(
+        "Local profile",
+        `<form><label>Display name<input required type="text" maxlength="32" value="${esc(profile.name)}"></label><p>Profile and preferences stay in this browser.</p><div class="actions"><button>Save profile</button><a href="#settings">Settings</a></div></form>`,
+      );
+      break;
+    case "dismiss":
+      events = [];
+    case "bell":
+      modal(
+        "Notifications",
+        events.length
+          ? events
+              .map((e) => {
+                const link =
+                  records.some((r) => r.id === e.id) || current?.id === e.id;
+                const text = `<span>${esc(e.message)}<em>${date(e.time)}</em></span>`;
+                return link
+                  ? `<button class="option" data-act="open:${e.id}">${text}${icon("arrow-right")}</button>`
+                  : `<div class="option">${text}</div>`;
+              })
+              .join("") + btn("dismiss", "trash-2", "Clear notifications")
+          : "<p>No activity yet. Analysis results and service changes will appear here.</p>",
+      );
+      events.forEach((e) => (e.read = true));
+      persist("events", events);
+      badge();
+      break;
+  }
 }
-
-function wirePreviewControl() {
-  const select = document.getElementById("preview-mode");
-  const image = document.querySelector(".sat-preview img");
-  const status = document.getElementById("preview-mode-status");
-  const modes = {
-    original: ["none", "Showing the original artwork."],
-    grayscale: ["grayscale(1)", "Showing a grayscale preview of the artwork."],
-    contrast: ["contrast(1.28) saturate(0.8)", "Showing a higher-contrast preview of the artwork."],
-  };
-  select?.addEventListener("change", () => {
-    const [filter, message] = modes[select.value] || modes.original;
-    if (image) image.style.filter = filter;
-    if (status) status.textContent = message;
-  });
+function resize(input) {
+  input.style.height = "auto";
+  input.style.height = input.scrollHeight + "px";
 }
-
-function applyPreferences() {
-  document.body.classList.toggle("reduce-motion", Boolean(appState.preferences.reduceMotion));
-  const modalityA = document.getElementById("modality-a");
-  const modalityB = document.getElementById("modality-b");
-  if (modalityA) modalityA.value = appState.preferences.defaultModality;
-  if (modalityB) modalityB.value = appState.preferences.defaultModality;
-}
-
-function wireGlobalActions() {
-  document.addEventListener("click", (event) => {
-    const action = event.target.closest("[data-action]");
-    if (!action || action.closest("#workspace-view-content")) return;
-    if (action.dataset.action === "check-health") checkBackendHealth();
-    if (action.dataset.action === "download-report") buildReportDownload();
-  });
-  document.getElementById("ask-input")?.addEventListener("keydown", (event) => {
-    if (event.key === "Escape") document.getElementById("ask-answer").hidden = true;
-  });
-}
-
-document.addEventListener("DOMContentLoaded", () => {
-  applyPreferences();
-  updateWorkspaceSummary();
-  renderNotifications();
-  wireAskForm();
-  wireNav();
-  wirePopovers();
-  wirePreviewControl();
-  wireGlobalActions();
-  checkBackendHealth({ quiet: true });
+document.addEventListener("click", (e) => {
+  const control = e.target.closest("[data-act]");
+  if (control) action(control.dataset.act).catch((err) => toast(err.message));
+  if (e.target.closest("a")) {
+    dialog.close();
+    document.body.classList.remove("menu");
+  }
 });
+dialog.addEventListener("click", (e) => {
+  if (e.target === dialog && !dialog.matches(":hover")) dialog.close();
+});
+dialog.onsubmit = (e) => {
+  e.preventDefault();
+  const name = dialog.querySelector("input").value.trim();
+  if (!name) return;
+  profile.name = name;
+  persist("prefs", profile);
+  dialog.close();
+  nav();
+  if (view === "settings") draw();
+};
+document.addEventListener("input", (e) => {
+  const el = e.target;
+  if (el.id === "question") {
+    question = el.value;
+    resize(el);
+  }
+  if (el.type === "range") {
+    comparePosition = el.value;
+    $(".split").style.setProperty("--pos", el.value + "%");
+  }
+  if (el.id === "search") {
+    const rows = records.filter((r) => view === "history" || r.saved);
+    document.querySelectorAll(".entry").forEach((node, i) => {
+      const r = rows[i];
+      node.hidden = ![
+        r.question,
+        r.data.answer,
+        ...r.inputs.map((a) => a.name),
+        modes[r.data.trace.task_detected][0],
+      ]
+        .join(" ")
+        .toLowerCase()
+        .includes(el.value.toLowerCase());
+    });
+    $("#empty").hidden = !!$(".entry:not([hidden])");
+  }
+});
+document.addEventListener("change", async (e) => {
+  const { pref, mod } = e.target.dataset;
+  if (pref) {
+    profile[pref] = e.target.checked;
+    persist("prefs", profile);
+    nav();
+  }
+  if (mod !== undefined) {
+    loading = true;
+    const { value } = e.target;
+    draw();
+    try {
+      attachments[mod] = await preview(attachments[mod].file, value);
+    } catch (err) {
+      toast(err.message);
+    } finally {
+      loading = false;
+      draw();
+    }
+  }
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") document.body.classList.remove("menu");
+  if (dialog.open) return;
+  if (
+    e.key === "Enter" &&
+    e.target.id === "question" &&
+    !e.shiftKey &&
+    !e.isComposing
+  ) {
+    e.preventDefault();
+    action("submit");
+  }
+  if ((e.ctrlKey || e.metaKey) && e.key === "k") {
+    e.preventDefault();
+    action("new");
+  }
+});
+document.addEventListener("dragover", (e) => {
+  if (e.dataTransfer.types.includes("Files")) e.preventDefault();
+});
+document.addEventListener("drop", (e) => {
+  e.preventDefault();
+  if (e.dataTransfer.files.length && !dialog.open) attach(e.dataTransfer.files);
+});
+document.addEventListener("paste", (e) => {
+  if (e.clipboardData.files.length && !dialog.open) {
+    e.preventDefault();
+    attach(e.clipboardData.files);
+  }
+});
+$("#bell").innerHTML = icon("bell");
+$("#collapse").innerHTML = icon("panel-left");
+$("#shade").onclick = $("#collapse").onclick = () =>
+  document.body.classList.toggle(
+    matchMedia("(max-width: 820px)").matches ? "menu" : "collapsed",
+  );
+window.addEventListener("hashchange", render);
+badge();
+check();
+setInterval(() => {
+  if (!document.hidden) check();
+}, 60000);
+try {
+  records = (await reports("getAll")).reverse();
+} catch {
+  toast("History is unavailable in this browser.");
+}
+render();

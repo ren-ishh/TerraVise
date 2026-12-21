@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 52 48" fill="none">
+<defs><linearGradient id="sea" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#d5f6ff"/><stop offset="1" stop-color="#5896ff"/></linearGradient></defs>
+<g transform="rotate(-29 26 24)">
+<circle cx="26" cy="24" r="17" fill="url(#sea)"/>
+<path d="M9 23h34M11 16Q26 22 41 16M11 31Q26 37 41 31M26 7C14 12 14 36 26 41M26 7C38 12 38 36 26 41" stroke="#112d58" stroke-width="1.5"/>
+<path d="M8 19C-22 32 74 32 44 19" stroke="#0c172c" stroke-width="5"/>
+<path d="M8 19C-22 32 74 32 44 19" stroke="white" stroke-width="2.1" stroke-linecap="round"/>
+</g></svg>
