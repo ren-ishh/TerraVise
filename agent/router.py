@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from functools import lru_cache
-import re
 from typing import Any
-
 
 TOOL_EXAMPLES = {
     "vqa": [
@@ -124,6 +123,15 @@ def _example_embeddings() -> dict[str, Any] | None:
 
 def route_query(query: str) -> Route:
     """Route with MiniLM cosine similarity, falling back to transparent keywords."""
+    # Explicit measurement requests should not trigger a model download.
+    for task, pattern in {
+        "statistics": r"brightness|contrast|image statistics|mean rgb|luminance",
+        "green": r"green cover|green excess|excess green|green pixels",
+        "difference": r"pixel differences?|rgb differences?|pixel change",
+        "composite": r"false[ -]colou?r composite|radar composite",
+    }.items():
+        if re.search(rf"\b(?:{pattern})\b", query, re.IGNORECASE):
+            return Route(task, 1.0, {task: 1.0}, "measurement-keyword")
     model = _semantic_model()
     try:
         embeddings = _example_embeddings() if model is not None else None

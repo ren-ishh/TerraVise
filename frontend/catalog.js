@@ -14,6 +14,12 @@ export const modes = {
     "Map RGB changes across aligned scenes",
     2,
   ],
+  composite: [
+    "Radar composite",
+    "radar",
+    "Combine optical and SAR intensities in false color",
+    2,
+  ],
   vqa: [
     "Ask a question",
     "scan-eye",
@@ -40,7 +46,7 @@ export const modes = {
     2,
   ],
 };
-export const measurements = ["statistics", "green", "difference"];
+export const measurements = ["statistics", "green", "difference", "composite"];
 export const scenes = [
   ["Bahama Banks", "04 Mar 2024", "bahamas", "statistics"],
   ["Mount Everest", "05 Nov 2023", "everest", "statistics"],
@@ -73,7 +79,7 @@ for (const i of [1, 2, 3]) {
     title: `Sentinel pair 0${i}`,
     source: "BigEarthNet",
     date: "Optical / SAR",
-    task: "optical_sar",
+    task: "composite",
     urls: ["optical", "sar"].map(
       (t) =>
         `samples/optical_sar_pair/pair_0${i}_${t}.${i === 3 ? "tif" : "png"}`,

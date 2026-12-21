@@ -1053,3 +1053,31 @@ meter {
     line-height: 1.5;
   }
 }
+.split img + img {
+  clip-path: inset(0 0 0 var(--pos));
+}
+.split-label {
+  position: absolute;
+  top: 12px;
+  padding: 5px 10px;
+  background: #081220cc;
+  border-radius: 8px;
+}
+.split-label.left {
+  left: 12px;
+}
+.split-label.right {
+  right: 12px;
+}
+.wrap section:first-of-type .cards:has(> :nth-child(4)) {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+@media (max-width: 620px) {
+  .wrap section:first-of-type .cards:has(> :nth-child(4)) {
+    grid-template-columns: 1fr;
+  }
+}
+.entry button:first-child svg {
+  color: var(--ice);
+  margin: 0 8px;
+}

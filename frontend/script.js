@@ -137,7 +137,11 @@ function home() {
 function disabled(task) {
   if (task === "optical_sar" && health?.fusion_checkpoint === false)
     return "Needs fusion checkpoint";
-  if (!measurements.includes(task) && health?.ai_dependencies === false)
+  if (
+    task !== "auto" &&
+    !measurements.includes(task) &&
+    health?.ai_dependencies === false
+  )
     return "Needs AI dependencies";
   return "";
 }
@@ -146,7 +150,7 @@ function attachmentRow(editable = true, items = attachments) {
     .map(
       (a, i) => `<div class="tile">
   <button data-act="zoom:${i}" title="Inspect ${esc(a.name)}"><img src="${a.src}" alt="${esc(a.name)}"></button>
-  <div><strong>${esc(a.name)}</strong><em>${a.width} × ${a.height}</em>
+  <div><strong>${items.length === 2 ? (i === 0 ? "A · " : "B · ") : ""}${esc(a.name)}</strong><em>${a.width} × ${a.height}</em>
   ${editable ? `<select data-mod="${i}" aria-label="Sensor for image ${i + 1}" ${busy || loading ? "disabled" : ""}><option>Optical</option><option ${a.modality === "SAR" ? "selected" : ""}>SAR</option></select>` : esc(a.modality)}</div>
   ${editable && !busy && !loading ? btn("remove:" + i, "x", "", "Remove " + a.name) : ""}</div>`,
     )
@@ -154,16 +158,19 @@ function attachmentRow(editable = true, items = attachments) {
 }
 function composer() {
   const [name, glyph, desc, count] = modes[mode];
+  const fixed =
+    measurements.includes(mode) ||
+    ["change_detection", "captioning", "optical_sar"].includes(mode);
   return `<div class="composer glass">
  ${attachmentRow()}
  ${loading ? '<p role="status">Preparing previews…</p>' : ""}
- <textarea id="question" rows="1" maxlength="2000" aria-label="Analysis question" placeholder="${mode === "auto" ? "Ask about a satellite image or drop one here…" : desc + "…"}" ${busy ? "disabled" : ""}></textarea>
+ <textarea id="question" rows="1" maxlength="2000" aria-label="${fixed ? "Optional report title" : "Analysis question"}" placeholder="${fixed ? "Optional report title…" : mode === "auto" ? "Ask about a satellite image or drop one here…" : desc + "…"}" ${busy ? "disabled" : ""}></textarea>
  <div class="tools">
  ${attachments.length < 2 ? btn("add", "paperclip", attachments.length ? "Add another" : "Add image", "Attach PNG, JPEG or GeoTIFF", "attach") : ""}
  <button class="mode" data-act="mode">${icon(glyph)}${name}${icon("chevron-down")}</button>
  ${busy ? btn("cancel", "x", "Stop") : btn("submit", "arrow-up", "", "Run analysis", "submit")}</div></div>
  ${busy ? '<p class="notice" role="status">Analyzing imagery… First model load can take a few minutes.</p>' : ""}
- ${error ? `<p class="notice warn" role="alert">${esc(error)}</p>` : disabled(mode) ? `<p class="notice">${disabled(mode)}. <a href="#guide">View setup</a></p>` : count ? `<p class="notice">${count === 2 ? (mode === "optical_sar" ? "One optical and one SAR image" : "Two aligned images · Before, then after") : "One image"} · ${desc}</p>` : ""}`;
+ ${error ? `<p class="notice warn" role="alert">${esc(error)}</p>` : disabled(mode) ? `<p class="notice">${disabled(mode)}. <a href="#guide">View setup</a></p>` : count ? `<p class="notice">${count === 2 ? (["composite", "optical_sar"].includes(mode) ? "One optical and one SAR image" : "Two aligned images · Before, then after") : "One image"} · ${desc}${fixed ? " · Text sets the report title" : ""}</p>` : ""}`;
 }
 function library() {
   return `<p>Load a scene into Analysis or open a pair in Compare.</p>
@@ -173,7 +180,7 @@ function library() {
        `<section><h2>${label}</h2><div class="cards">${scenes
          .filter(
            (s) =>
-             s.task === ["", "difference", "optical_sar"][i] ||
+             s.task === ["", "difference", "composite"][i] ||
              (!i && s.urls.length === 1),
          )
          .map(card)
@@ -184,17 +191,18 @@ function library() {
 }
 function compare() {
   const [a, b] = attachments;
+  const mixed = b && a.modality !== b.modality;
   return `<p>Slide across two views of the same area. The viewer stretches both to the first image’s frame. Align your scenes before measuring change.</p>
  <div class="glass panel">${attachmentRow()}
  <div class="actions">${b ? btn("swap", "arrow-left-right", "Swap images") : btn("add", "paperclip", "Add images")}
- ${b ? btn("use:difference", "layers-2", "Map differences") : ""}
+ ${mixed ? btn("use:composite", "radar", "Radar composite") : b ? btn("use:difference", "layers-2", "Map differences") : ""}
  ${a ? btn("back", "arrow-right", "Analyze") : ""}</div>
  ${loading ? "Preparing previews…" : ""}
  ${
    b
      ? `<div class="split" style="--pos:${comparePosition}%">
- <img src="${b.src}" alt="Second image"><img src="${a.src}" alt="First image">
- <div class="divider">${icon("move-horizontal")}</div>
+ <img src="${a.src}" alt="First image"><img src="${b.src}" alt="Second image">
+ <span class="split-label left">A</span><span class="split-label right">B</span><div class="divider">${icon("move-horizontal")}</div>
  <input type="range" value="${comparePosition}" aria-label="Reveal first image"></div>`
      : ""
  }
@@ -243,7 +251,7 @@ function list() {
  <div id="rows">${rows
    .map(
      (r) => `<div class="entry glass">
- <button data-act="open:${r.id}"><img src="${r.inputs[0].src}" alt=""><span><strong>${esc(r.question)}</strong><em>${modes[r.data.trace.task_detected][0]} · ${date(r.id)}</em></span></button>
+ <button data-act="open:${r.id}">${icon(modes[r.data.trace.task_detected][1])}<span><strong>${esc(r.question)}</strong><em>${modes[r.data.trace.task_detected][0]} · ${date(r.id)}</em></span></button>
  ${btn("save:" + r.id, "bookmark", "", "Toggle saved report", r.saved ? "selected" : "")}${btn("delete:" + r.id, "trash-2", "", "Delete report")}</div>`,
    )
    .join("")}</div><p id="empty" hidden>No matching reports</p>`
@@ -363,7 +371,7 @@ async function tiffCards() {
 }
 async function attach(files, scene) {
   if (loading || busy) return;
-  const before = scene ? [] : attachments;
+  const before = scene || (current && view === "analysis") ? [] : attachments;
   if (!scene && before.length + files.length > 2)
     return toast("Use at most two images. Remove one to replace it.");
   const start = view;
@@ -376,17 +384,29 @@ async function attach(files, scene) {
       Array.from(files, (file, i) =>
         preview(
           file,
-          (scene?.task || mode) === "optical_sar" && before.length + i === 1
+          ["composite", "optical_sar"].includes(scene?.task || mode) &&
+            before.length + i === 1
             ? "SAR"
             : "Optical",
         ),
       ),
     );
+    if (current && view === "analysis") {
+      question = "";
+      mode = "auto";
+    }
     attachments = [...before, ...next];
     current = null;
     if (scene) {
       mode = scene.task;
       question = modes[mode][2] + " · " + scene.title;
+    }
+    if (!scene && attachments.length === 2 && modes[mode][3] === 1) {
+      mode =
+        attachments[0].modality !== attachments[1].modality
+          ? "composite"
+          : "difference";
+      question = "";
     }
     if (view === start && (!["analysis", "compare"].includes(view) || scene))
       go(scene?.task === "difference" ? "compare" : "analysis");
@@ -410,8 +430,8 @@ function fileExport(text, name, type) {
 }
 async function storeReport(r) {
   try {
-    await reports("put", r);
-    records = [...records.filter((x) => x.id !== r.id), r].sort(
+    const entry = await reports("put", r);
+    records = [...records.filter((x) => x.id !== r.id), entry].sort(
       (a, b) => b.id - a.id,
     );
     return true;
@@ -429,6 +449,21 @@ async function run() {
       : !question.trim() && ["auto", "vqa", "grounding"].includes(mode)
         ? "Enter a question or select a measurement."
         : disabled(mode);
+  if (
+    !error &&
+    ["vqa", "grounding", "green", "captioning", "change_detection"].includes(
+      mode,
+    ) &&
+    attachments.some((a) => a.modality === "SAR")
+  )
+    error =
+      "This tool uses optical images. Choose image statistics or a radar composite for SAR.";
+  if (
+    !error &&
+    ["composite", "optical_sar"].includes(mode) &&
+    attachments[0].modality === attachments[1].modality
+  )
+    error = "Set one image to SAR and the other to Optical.";
   if (error) {
     draw();
     return;
@@ -455,14 +490,14 @@ async function run() {
       inputs: attachments.map(({ file, ...rest }) => rest),
       saved: false,
     };
-    if (profile.history) await storeReport(current);
     current.live = true;
+    if (profile.history) await storeReport(current);
     notify(modes[data.trace.task_detected][0] + " complete", current.id);
     window.scrollTo(0, 0);
   } catch (e) {
     if (e.name !== "AbortError") {
       error = e.message;
-      notify("Analysis failed · " + error);
+      notify("Analysis failed. Check your inputs and tool selection.");
     } else error = "Stopped waiting. Server processing may continue.";
   } finally {
     busy = false;
@@ -532,7 +567,11 @@ async function action(code) {
       break;
     case "back":
     case "edit":
-      if (current && !current.live) attachments = [];
+      if (current && !current.live && view !== "compare") attachments = [];
+      if (key === "back" && current) {
+        mode = "auto";
+        question = "";
+      }
       if (key === "edit") {
         question = current.live ? "" : current.question;
         mode = current.live ? "auto" : current.data.trace.task_detected;
@@ -548,7 +587,7 @@ async function action(code) {
       modal("Analysis tool", modeList());
       break;
     case "use":
-      if (current && !current.live) attachments = [];
+      if (current && !current.live && view !== "compare") attachments = [];
       if (question.startsWith(modes[mode][2] + " · ")) question = "";
       mode = arg;
       current = null;
@@ -569,6 +608,8 @@ async function action(code) {
     }
     case "remove":
       attachments.splice(id, 1);
+      if (question.startsWith(modes[mode][2] + " · ")) question = "";
+      if (!attachments.length) mode = "auto";
       error = "";
       draw();
       break;
@@ -594,8 +635,14 @@ async function action(code) {
     }
     case "open":
       if (item) {
-        current = item;
-        current.live = false;
+        if (current?.id !== id) {
+          const stored = await reports("get", id);
+          if (!stored) return toast("Report no longer available.");
+          current = { ...stored, live: false };
+          attachments = [];
+          question = "";
+          mode = "auto";
+        }
         go("analysis");
       } else toast("Report no longer available.");
       break;
@@ -605,7 +652,9 @@ async function action(code) {
         confirmation("Remove saved report?", "erase:" + id);
         break;
       }
-      if (await storeReport({ ...item, saved })) {
+      const full = current?.id === id ? current : await reports("get", id);
+      if (!full) return toast("Report no longer available.");
+      if (await storeReport({ ...full, saved })) {
         if (current?.id === id) current.saved = saved;
         draw();
         toast(saved ? "Report saved" : "Removed from saved reports");
@@ -622,7 +671,14 @@ async function action(code) {
       if (arg) await reports("delete", id);
       else await reports("clear");
       records = records.filter((r) => arg && r.id !== id);
-      if (!arg || current?.id === id) current = null;
+      if (!arg || current?.id === id) {
+        current = null;
+        if (!busy) {
+          attachments = [];
+          mode = "auto";
+          question = error = "";
+        }
+      }
       events = events.filter((e) => !e.id || (arg && e.id !== id));
       persist("events", events);
       badge();

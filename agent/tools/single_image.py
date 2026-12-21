@@ -306,18 +306,23 @@ def ground_query(data: bytes, filename: str, query: str, grid_size: int = 8) -> 
 
     processor, model, device = load_clip_model()
     image = load_rgb(data, filename)
-    width, _ = image.size
+    # Bound extra crop and overlay memory even for multi-megapixel sources.
+    image.thumbnail((1280, 1280))
+    grid_size = min(grid_size, *image.size)
     patches, boxes = _build_grid_patches(image, grid_size)
-    inputs = processor(text=[query], images=patches, return_tensors="pt", padding=True).to(device)
+    inputs = processor(text=[query], images=patches, return_tensors="pt", padding=True, truncation=True).to(device)
     with torch.inference_mode():
         outputs = model(**inputs)
         similarities = outputs.logits_per_image[:, 0].softmax(dim=0).detach().cpu().numpy()
     best_index = int(similarities.argmax())
-    overlay = image.copy()
-    draw = ImageDraw.Draw(overlay)
-    draw.rectangle(boxes[best_index], outline=(255, 54, 40), width=max(3, width // 180))
-    return {"answer": f"Most relevant patch highlighted for: {query}",
-            "confidence": float(similarities[best_index]),
-            "confidence_definition": "Highest CLIP softmax score across the image grid; patch relevance, not object-detection confidence.",
-            "evidence_image": overlay, "box_xyxy": boxes[best_index],
+    row, col = divmod(best_index, grid_size)
+    flat = float(np.ptp(similarities)) < 1e-6
+    overlay = image if flat else _render_grounding_overlay(image, boxes, similarities)
+    answer = ("No patch stands out for this query." if flat else
+              f"The strongest match is in row {row+1}, column {col+1} of the {grid_size} × {grid_size} grid, counting from the top left. "
+              "Warmer areas show stronger relative matches. The red box marks the peak.")
+    return {"answer": answer, "confidence": float(similarities[best_index]),
+            "confidence_definition": "Highest CLIP softmax score across the image grid. Relative relevance does not confirm object presence.",
+            "evidence_image": overlay, "box_xyxy": None if flat else boxes[best_index],
+            "evidence_size": image.size,
             "grid_scores": similarities.reshape(grid_size, grid_size).tolist()}

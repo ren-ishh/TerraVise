@@ -1,4 +1,4 @@
-# SatQuery AI — 5-minute live demo script
+# TerraVise — 5-minute live demo script
 
 Use this for the timed team rehearsal and the final browser walkthrough. Run it from the repository root after `git pull origin main`.
 
@@ -26,9 +26,9 @@ If `models/optical_sar_fusion.pt` is missing, the fusion route must be shown as 
 
 ## 0:00–0:20 — Opening
 
-> “SatQuery routes each satellite question to a specialist tool. Every response includes visual evidence, an honest confidence definition, and an execution trace.”
+> “TerraVise routes each satellite question to a specialist tool. Every response includes visual evidence, an honest confidence definition, and an execution trace.”
 
-Show the UI and the route selector/result panel. Keep the intro under 20 seconds.
+Show Analysis and open the Auto detect menu. For an offline run, load Nile Delta from the sample row and submit the suggested measurement. To ask a free-form question on a loaded sample, switch back to Auto detect.
 
 ## 0:20–0:50 — VQA
 
@@ -49,9 +49,9 @@ Show the UI and the route selector/result panel. Keep the intro under 20 seconds
 - Prompt: **“Describe this satellite image.”**
 - Verify:
   - Caption and evidence image render.
-  - Confidence displays as **“Not reported — …”** until Member 2 adds token-softmax confidence.
+  - The model score and token probability definition appear below the image.
   - Trace shows `task_detected: captioning`.
-- Judge Q&A: “Why is there no score?” → “Captioning currently returns `None` rather than inventing a calibrated confidence; the UI handles it explicitly.”
+- Explain that the score measures the generated tokens and cannot establish that the caption is accurate.
 
 ## 1:20–2:00 — Grounding
 
@@ -89,7 +89,7 @@ Show the UI and the route selector/result panel. Keep the intro under 20 seconds
   - Complex cultivation patterns: **80.1%**
   - Pastures: **52.0%**
   - Confidence: **0.9399**
-- Without the checkpoint, verify the explicit setup/blocked message with `confidence = 0.0`, no chart, and no fabricated prediction.
+- Without the checkpoint, verify the setup message. Choose Radar composite to visualize the two inputs without a classification claim.
 
 ## 3:45–4:30 — Trace and report export
 
@@ -125,7 +125,7 @@ Show the UI and the route selector/result panel. Keep the intro under 20 seconds
 
 ### “Why does captioning not show a percentage?”
 
-> “Captioning currently reports `None` with an explicit definition rather than inventing a calibrated score. The UI renders `Not reported`.”
+> “Captioning reports mean token probability. This is not a percentage of correct answers.”
 
 ### “What is the confidence for change detection?”
 
