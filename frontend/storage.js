@@ -16,10 +16,11 @@ export function write(key, value) {
 }
 // Only load lightweight summaries at startup. Evidence and input previews stay
 // in the detail store until a report is opened. Update the two atomically.
-function summary({ id, saved, question, inputs, data }) {
+function summary({ id, chatId, saved, question, inputs, data }) {
   const { task_detected, latency_ms, timestamp_utc, input_images } = data.trace;
   return {
     id,
+    chatId: chatId ?? id,
     saved,
     question,
     inputs: inputs.map(({ name }) => ({ name })),

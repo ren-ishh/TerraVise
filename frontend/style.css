@@ -1014,6 +1014,7 @@ meter {
 @media (prefers-reduced-motion: reduce) {
   * {
     transition: none !important;
+    scroll-behavior: auto !important;
   }
 }
 .entry[hidden] {
@@ -1262,4 +1263,78 @@ meter {
 @media (max-width: 620px) {
   .request .tile { text-align: left; }
   .tile select { min-height: 44px; }
+}
+.chat-view {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 14px 0 18px;
+}
+.chat-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.chat-title {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.chat-title h1 {
+  margin: 0;
+}
+.chat-title em {
+  color: var(--muted);
+  font-style: normal;
+  font-size: 13px;
+}
+.chat-thread {
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+  scroll-behavior: smooth;
+}
+@media (min-width: 821px) {
+  .chat-view {
+    padding: 16px 0 36px;
+  }
+  .chat-thread {
+    gap: 28px;
+  }
+}
+body.reduced .chat-thread {
+  scroll-behavior: auto;
+}
+.chat-turn {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+}
+.chat-turn:last-child {
+  border-bottom: 0;
+  padding-bottom: 0;
+}
+.chat-turn .request {
+  margin: 4px 0 0;
+}
+.turn-heading {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.turn-heading time {
+  font-size: 12px;
+  color: var(--muted);
+}
+.chat-composer {
+  flex: none;
+}
+.chat-composer .composer {
+  max-width: 100%;
 }
