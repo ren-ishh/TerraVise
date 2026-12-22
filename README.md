@@ -39,7 +39,7 @@ Open <http://localhost:4000>. Start with **Nile Delta** and press the arrow to r
 ## Workspace
 
 - Add, drop or paste one or two PNG, JPEG or GeoTIFF images (up to 25 MiB and 25 megapixels per image). The server receives images for previews and again when running analysis. It processes uploaded files for the request. This app has no authentication layer, so use a trusted network or authenticated reverse proxy.
-- Choose **Auto detect** to ask a question. Single-image samples start in Auto with a suggested measurement that you can replace with a question. Use the selector to specify a tool directly. For fixed measurements and captions the text serves as a report title. **Compare** has a before/after slider and image order controls. Use registered scenes. Resizing does not correct spatial misalignment.
+- Choose **Auto detect** to ask a question. Single-image samples start in Auto with a suggested measurement that you can replace with a question. Use the selector to specify a tool directly. For fixed measurements and captions the text serves as a report title. **Compare** has a before/after slider and image order controls. On phones, bottom navigation provides quick access to Analyze, Library, Compare and History; the header menu opens the other pages. Use registered scenes. Resizing does not correct spatial misalignment.
 - **Image library** includes four [NASA GIBS Terra MODIS tiles](frontend/assets/scenes/NASA-GIBS.txt) and six pairs from the sample collection. The orbital wallpaper is illustrative and is never used for inference.
 - **History** stores report previews, questions and evidence in browser IndexedDB by default. Turn automatic history off or delete local reports in **Settings**. Export reports before clearing site data. The profile, preferences, activity and bookmarks are local to this browser. There is no account sync.
 - **Analytics** summarizes retained reports only. Use CSV for timing data, JSON for a report with evidence, and PNG for the evidence image. Downloaded reports can contain sensitive imagery.
@@ -70,6 +70,7 @@ For a browser smoke test with the server running on port 4000, use a separate sh
 pip install playwright
 python -m playwright install chromium
 python scripts/check_workspace.py
+python scripts/check_mobile_workspace.py
 ```
 
 Tests in `tests/` generate small in-memory PNG fixtures, so they do not require populated `samples/` folders. The integration tests skip fusion-only checks when the trained checkpoint is present and cover the missing-checkpoint fallback when it is absent.

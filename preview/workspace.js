@@ -41,7 +41,31 @@ let events = read("events", []),
   request,
   comparePosition = 50;
 const content = $("#content"),
-  dialog = $("#dialog");
+  dialog = $("#dialog"),
+  mobile = matchMedia("(max-width: 820px)");
+
+function setDrawer(open, restoreFocus = false) {
+  const wasOpen = document.body.classList.contains("menu");
+  open = open && mobile.matches;
+  document.body.classList.toggle("menu", open);
+  const rail = $("#rail");
+  $("main").inert = open;
+  $("#mobile-nav").inert = open;
+  if (open) {
+    rail.setAttribute("role", "dialog");
+    rail.setAttribute("aria-modal", "true");
+    rail.setAttribute("aria-label", "Navigation");
+  } else {
+    rail.removeAttribute("role");
+    rail.removeAttribute("aria-modal");
+    rail.setAttribute("aria-label", "Sidebar");
+  }
+  $("#collapse").setAttribute("aria-expanded",
+    String(mobile.matches ? open : !document.body.classList.contains("collapsed")));
+  if (open && !wasOpen) $("#drawer-close")?.focus();
+  if (!open && wasOpen && restoreFocus) $("#collapse").focus();
+}
+
 function toast(message) {
   clearTimeout(timer);
   $("#toast").textContent = message;
@@ -63,6 +87,7 @@ function badge() {
   $("#bell").setAttribute("aria-label", `Notifications, ${count} unread`);
 }
 function modal(title, html, cls = "") {
+  setDrawer(false);
   dialog.className = cls;
   dialog.innerHTML = `<div class="row"><h2>${esc(title)}</h2>${btn("close", "x", "", "Close")}</div>${html}`;
   dialog.setAttribute("aria-label", title);
@@ -74,11 +99,19 @@ function nav() {
   const name = esc(profile.name);
   $("#rail").innerHTML =
     `<a href="#analysis" class="brand"><img src="../frontend/assets/mark.svg" alt="">TerraVise</a>
+ <button class="drawer-close" id="drawer-close" aria-label="Close menu">${icon("x")}</button>
  <button class="new" data-act="new">${icon("plus")}New analysis<kbd>⌘ K</kbd></button>
- <nav><small>Workspace</small>${["analysis", "library", "compare", "analytics"].map(link).join("")}
+ <nav aria-label="Workspace navigation"><small>Workspace</small>${["analysis", "library", "compare", "analytics"].map(link).join("")}
  <small>Personal</small>${link("history")}${link("saved")}</nav>
  <div class="foot">${link("guide")}${link("settings")}
  <button class="profile" data-act="profile"><b class="avatar">${esc(Array.from(profile.name)[0].toUpperCase())}</b><span>${name}<em>Local profile</em></span>${icon("chevrons-up-down")}</button></div>`;
+  $("#mobile-nav").innerHTML = [
+    ["analysis", "Analyze"], ["library", "Library"], ["compare", "Compare"],
+    ["history", "History"],
+  ].map(([key, label]) =>
+    `<a href="#${key}" ${key === view ? 'aria-current="page"' : ""}>${icon(pages[key][1])}<span>${label}</span></a>`
+  ).join("");
+  $("#drawer-close").onclick = () => setDrawer(false, true);
   $("#page").textContent = pages[view][0];
   document.title = pages[view][0] + " · TerraVise";
   document.body.classList.toggle("reduced", profile.reduced);
@@ -92,7 +125,7 @@ function render() {
   const key = location.hash.slice(1);
   view = Object.hasOwn(pages, key) ? key : "analysis";
   document.body.dataset.view = view;
-  document.body.classList.remove("menu");
+  setDrawer(false);
   dialog.close();
   nav();
   draw();
@@ -124,7 +157,7 @@ function draw() {
 }
 function card(s) {
   const i = scenes.indexOf(s);
-  return `<button class="scene" data-act="sample:${i}" title="Load ${s.title}"><img alt="" ${s.urls[0].endsWith(".tif") ? `data-tif="${i}"` : `src="${s.urls[0]}"`}>
+  return `<button class="scene" data-act="sample:${i}" title="Load ${s.title}"><img alt="" loading="lazy" decoding="async" ${s.urls[0].endsWith(".tif") ? `data-tif="${i}"` : `src="${s.urls[0]}"`}>
  <span class="jump">${icon("arrow-up-right")}</span><strong>${s.title}</strong><span class="meta">${s.source} · ${s.date}</span></button>`;
 }
 function home() {
@@ -766,10 +799,13 @@ function resize(input) {
 }
 document.addEventListener("click", (e) => {
   const control = e.target.closest("[data-act]");
-  if (control) action(control.dataset.act).catch((err) => toast(err.message));
+  if (control) {
+    if (control.closest("#rail")) setDrawer(false);
+    action(control.dataset.act).catch((err) => toast(err.message));
+  }
   if (e.target.closest("a")) {
     dialog.close();
-    document.body.classList.remove("menu");
+    setDrawer(false);
   }
 });
 dialog.addEventListener("click", (e) => {
@@ -834,7 +870,10 @@ document.addEventListener("change", async (e) => {
   }
 });
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape") document.body.classList.remove("menu");
+  if (e.key === "Escape" && document.body.classList.contains("menu")) {
+    setDrawer(false, true);
+    return;
+  }
   if (dialog.open) return;
   if (
     e.key === "Enter" &&
@@ -864,11 +903,20 @@ document.addEventListener("paste", (e) => {
   }
 });
 $("#bell").innerHTML = icon("bell");
-$("#collapse").innerHTML = icon("panel-left");
-$("#shade").onclick = $("#collapse").onclick = () =>
-  document.body.classList.toggle(
-    matchMedia("(max-width: 820px)").matches ? "menu" : "collapsed",
-  );
+function syncNavigation() {
+  setDrawer(false);
+  $("#collapse").innerHTML = icon(mobile.matches ? "menu" : "panel-left");
+}
+$("#shade").onclick = () => setDrawer(false, true);
+$("#collapse").onclick = () => {
+  if (mobile.matches) setDrawer(!document.body.classList.contains("menu"), true);
+  else {
+    document.body.classList.toggle("collapsed");
+    setDrawer(false);
+  }
+};
+mobile.addEventListener("change", syncNavigation);
+syncNavigation();
 window.addEventListener("hashchange", render);
 badge();
 check();

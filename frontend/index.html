@@ -10,13 +10,13 @@
     <title>TerraVise · Earth observation</title>
     <meta name="description" content="Compare satellite scenes, measure imagery, and ask evidence-based questions." />
     <link rel="icon" href="assets/mark.svg" />
-    <link rel="stylesheet" href="style.css?v=20261222a" />
+    <link rel="stylesheet" href="style.css?v=20261222c" />
     <link rel="preload" href="assets/orbit.webp" as="image" />
-    <script type="module" src="script.js?v=20261222b"></script>
+    <script type="module" src="script.js?v=20261222c"></script>
   </head>
   <body>
     <div id="sky"></div>
-    <button id="shade" aria-label="Close navigation"></button>
+    <button id="shade" aria-hidden="true" tabindex="-1"></button>
     <aside id="rail" aria-label="Sidebar"></aside>
     <main>
       <header>
@@ -24,7 +24,9 @@
           id="collapse"
           aria-label="Toggle navigation"
           aria-controls="rail"
+          aria-expanded="false"
         ></button>
+        <img class="mobile-mark" src="assets/mark.svg" alt="" />
         <div class="crumb">
           <span>Workspace</span><span id="separator">/</span
           ><strong id="page"></strong>
@@ -34,6 +36,7 @@
       </header>
       <div id="content"></div>
     </main>
+    <nav id="mobile-nav" aria-label="Quick navigation"></nav>
     <dialog id="dialog"></dialog>
     <div id="toast" role="status" aria-live="polite"></div>
   </body>
