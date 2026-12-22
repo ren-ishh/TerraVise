@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from functools import lru_cache
 from typing import Any
 
+from agent.questions import canonical_question
+
 TOOL_EXAMPLES = {
     "vqa": [
         "What is visible in this image?",
@@ -121,6 +123,10 @@ def _example_embeddings() -> dict[str, Any] | None:
     return {task: model.encode(examples, normalize_embeddings=True) for task, examples in TOOL_EXAMPLES.items()}
 
 
+def _explicit_route(task: str, method: str = "question-intent") -> Route:
+    return Route(task, 1.0, {name: float(name == task) for name in TOOL_EXAMPLES}, method)
+
+
 def route_query(query: str) -> Route:
     """Route with MiniLM cosine similarity, falling back to transparent keywords."""
     # Explicit measurement requests should not trigger a model download.
@@ -132,14 +138,31 @@ def route_query(query: str) -> Route:
     }.items():
         if re.search(rf"\b(?:{pattern})\b", query, re.IGNORECASE):
             return Route(task, 1.0, {task: 1.0}, "measurement-keyword")
-    # Presence/count questions ask for a textual answer, not a localization
-    # overlay. Keep paired and explicit spatial requests with their specialists.
+    # Route clear intents before similarity. A paraphrased textual question
+    # must not become an unrelated caption or heatmap because of embeddings.
     normalized_query = re.sub(r"\s+", " ", re.sub(r"[^a-z0-9 ]", " ", query.lower())).strip()
-    if re.match(r"^(?:is there|are there|are any|how many|how much)\b", normalized_query) and not re.search(
-        r"\b(?:before|after|between (?:these|the two)|change[ds]?|differences?|both (?:images|sensors)|sar|radar|highlight|locate|mark|draw a box)\b",
+    if canonical_question(query).answer_type:
+        return _explicit_route("vqa")
+    paired = re.search(
+        r"\b(?:between (?:these|the two|both) (?:images|dates|scenes)|"
+        r"before and after|before.*after|over time|(?:first.*second|second.*first) image|"
+        r"two (?:dates|timestamps)|both images|what (?:has )?changed)\b",
+        normalized_query,
+    )
+    fusion = re.search(r"\b(?:sar|radar|both sensors|multispectral)\b", normalized_query)
+    if fusion and re.search(r"\b(?:fuse|fusion|merge|combine|together|joint|both)\b", normalized_query):
+        return _explicit_route("optical_sar", "explicit-specialist")
+    if paired or re.match(r"^(?:compare|detect (?:the )?changes?|show (?:the )?differences)\b", normalized_query):
+        return _explicit_route("change_detection", "explicit-specialist")
+    if re.match(r"^(?:where|highlight|locate|point out|mark|draw (?:a )?box|show (?:me )?where)\b", normalized_query):
+        return _explicit_route("grounding", "explicit-specialist")
+    if re.match(
+        r"^(?:(?:please |can you |could you |tell me |show me )?"
+        r"(?:how many|how much|what|which|who|why|how|is|are|does|do|has|have|"
+        r"count|identify|tell me if|can you see|can we see|could you see))\b",
         normalized_query,
     ):
-        return Route("vqa", 1.0, {"vqa": 1.0}, "question-intent")
+        return _explicit_route("vqa")
     model = _semantic_model()
     try:
         embeddings = _example_embeddings() if model is not None else None

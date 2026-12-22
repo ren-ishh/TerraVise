@@ -19,7 +19,7 @@ window.fetch=async function(url,options={}){
   const start=performance.now(), body=options.body;
   if(endpoint==="/api/preview"){const a=await raster(body.get("image"),768);return reply({src:a.canvas.toDataURL("image/png"),width:a.width,height:a.height});}
   let task=body.get("task"), query=String(body.get("query")||"");
-  if(task==="auto")task=/green (?:cover|excess|pixels)/i.test(query)?"green":/pixel (?:difference|change)/i.test(query)?"difference":/brightness|contrast|statistics/i.test(query)?"statistics":/composite/i.test(query)?"composite":"unavailable";
+  if(task==="auto")task=/(?:green (?:cover|excess|pixels)|excess green)/i.test(query)?"green":/pixel (?:difference|change)/i.test(query)?"difference":/brightness|contrast|statistics/i.test(query)?"statistics":/composite/i.test(query)?"composite":"unavailable";
   if(!["statistics","green","difference","composite"].includes(task))return reply({error:"Trained AI specialists are not hosted in this preview. Choose one of the four local measurements."},503);
   const a=await raster(body.get("image1")),w=a.canvas.width,h=a.canvas.height,n=w*h;
   let pixels=a.ctx.getImageData(0,0,w,h),data=pixels.data, sum=0,sum2=0,diff=0,marked=0,rgb=[0,0,0],low=255,high=0;

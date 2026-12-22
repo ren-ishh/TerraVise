@@ -238,3 +238,20 @@ def test_api_responses_get_no_cache_header(client: TestClient) -> None:
     response = client.get("/api/health")
     assert response.status_code == 200
     assert "cache-control" not in response.headers
+
+
+def test_phone_navigation_present_in_both_shells() -> None:
+    for shell, script in ((INDEX, FRONTEND / "script.js"),
+                          (REPO_ROOT / "preview/index.html", REPO_ROOT / "preview/workspace.js")):
+        page = _Page()
+        page.feed(shell.read_text(encoding="utf-8"))
+        assert page.tag_by_id["mobile-nav"] == "nav"
+        text = shell.read_text(encoding="utf-8")
+        assert 'aria-controls="rail"' in text and 'aria-expanded="false"' in text
+        source = script.read_text(encoding="utf-8")
+        assert '["analysis", "Analyze"]' in source
+        assert '["library", "Library"]' in source
+        assert '["compare", "Compare"]' in source
+        assert '["history", "History"]' in source
+        assert 'aria-current="page"' in source
+        assert '$("main").inert = open' in source

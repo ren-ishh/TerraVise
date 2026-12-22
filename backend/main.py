@@ -21,6 +21,7 @@ from fastapi.staticfiles import StaticFiles
 from PIL import Image
 
 from agent.router import TOOL_EXAMPLES, Route, route_query
+from agent.questions import canonical_question, answer_matches_type
 from agent.tools.measurements import METHODS, measure
 from agent.tools.model_cache import get_active_blip_vqa_model_id, model_capability_flags
 from agent.tools.paired_image import (
@@ -330,13 +331,33 @@ def analyze(task, query, uploads, modalities, t0):
     if not validation.ok:
         return JSONResponse({"error": validation.message}, status_code=422)
 
+    model_prompt = None
+    warnings = list(validation.warnings)
     try:
         if route.task in METHODS:
             result = measure(route.task, files, modalities)
             model_used = METHODS[route.task]
         elif route.task == "vqa":
-            result = answer_question(contents[0], files[0].name, query)
+            question = canonical_question(query)
+            model_prompt = question.model_prompt
+            result = answer_question(contents[0], files[0].name, model_prompt)
             model_used = get_active_blip_vqa_model_id()
+            warnings.append("VQA token likelihood is not answer accuracy; verify findings against the image.")
+            if model_used == "Salesforce/blip-vqa-base":
+                warnings.append("The fine-tuned satellite VQA checkpoint is not loaded; using the general-image model.")
+            if not answer_matches_type(result["answer"], question.answer_type):
+                result = dict(result)
+                result["answer"] = (
+                    "The model could not give a direct "
+                    + ("yes/no answer." if question.answer_type == "presence" else
+                       "numeric count." if question.answer_type == "count" else
+                       "rural/urban classification." if question.answer_type == "rural_urban" else "answer.")
+                    + " No result can be verified for this question."
+                )
+                result["confidence"] = None
+                result["confidence_definition"] = "No usable answer was generated; no answer score reported."
+                result["answer_status"] = "uncertain"
+                warnings.append("The generated response did not match the requested answer type.")
         elif route.task == "captioning":
             result = caption_image(contents[0], files[0].name)
             model_used = "Salesforce/blip-image-captioning-base"
@@ -371,6 +392,8 @@ def analyze(task, query, uploads, modalities, t0):
         logger.exception("Analysis failed")
         return JSONResponse({"error": "Analysis failed. Check the server log for details."}, status_code=500)
 
+    if route.task in {"captioning", "change_detection", "optical_sar"}:
+        warnings.append("This specialist is not question-conditioned; the result describes the scene or pair, not a targeted question.")
     status = result.get("status", "completed")
     if status == "blocked":
         model_used = None
@@ -384,9 +407,11 @@ def analyze(task, query, uploads, modalities, t0):
         result["answer"],
         route.scores,
         route.method,
-        warnings=validation.warnings, query=query, inputs=inputs, status=status,
+        warnings=warnings, query=query, inputs=inputs, status=status,
         latency_ms=(perf_counter() - t0) * 1000,
     )
+    if model_prompt is not None:
+        trace["model_prompt"] = model_prompt
     trace["modalities"] = modalities
     trace["tool_confidence"] = result.get("confidence")
     trace["tool_confidence_definition"] = result.get("confidence_definition")

@@ -39,7 +39,8 @@ def make_trace(task: str, model_used: str | None, image_count: int, router_score
         "manual": "The operator selected the tool. No routing score.",
         "keyword-fallback": "Keyword match score, not a probability or answer correctness score.",
         "measurement-keyword": "Explicit measurement keyword matched. Not a confidence estimate.",
-        "question-intent": "Explicit single-image question matched. Not answer correctness."
+        "question-intent": "Explicit single-image question matched. Not answer correctness.",
+        "explicit-specialist": "Explicit specialist intent matched. Not answer correctness."
     }
     warning_list = list(warnings) if warnings else []
     rounded_latency = round(float(latency_ms), 2) if latency_ms is not None else None
