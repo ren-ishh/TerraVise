@@ -164,13 +164,13 @@ function composer() {
   return `<div class="composer glass">
  ${attachmentRow()}
  ${loading ? '<p role="status">Preparing previews…</p>' : ""}
- <textarea id="question" rows="1" maxlength="2000" aria-label="${fixed ? "Optional report title" : "Analysis question"}" placeholder="${fixed ? "Optional report title…" : mode === "auto" ? "Ask about a satellite image or drop one here…" : desc + "…"}" ${busy ? "disabled" : ""}></textarea>
+ <textarea id="question" rows="1" maxlength="2000" aria-label="${fixed ? "Optional report title" : "Analysis question"}" placeholder="${fixed ? "Optional report title…" : mode === "auto" ? "Ask a specific question or request a measurement…" : desc + "…"}" ${busy ? "disabled" : ""}></textarea>
  <div class="tools">
  ${attachments.length < 2 ? btn("add", "paperclip", attachments.length ? "Add another" : "Add image", "Attach PNG, JPEG or GeoTIFF", "attach") : ""}
  <button class="mode" data-act="mode">${icon(glyph)}${name}${icon("chevron-down")}</button>
  ${busy ? btn("cancel", "x", "Stop") : btn("submit", "arrow-up", "", "Run analysis", "submit")}</div></div>
  ${busy ? '<p class="notice" role="status">Analyzing imagery… First model load can take a few minutes.</p>' : ""}
- ${error ? `<p class="notice warn" role="alert">${esc(error)}</p>` : disabled(mode) ? `<p class="notice">${disabled(mode)}. <a href="#guide">View setup</a></p>` : count ? `<p class="notice">${count === 2 ? (["composite", "optical_sar"].includes(mode) ? "One optical and one SAR image" : "Two aligned images · Before, then after") : "One image"} · ${desc}${fixed ? " · Text sets the report title" : ""}</p>` : ""}`;
+ ${error ? `<p class="notice warn" role="alert">${esc(error)}</p>` : disabled(mode) ? `<p class="notice">${disabled(mode)}. <a href="#guide">View setup</a></p>` : count ? `<p class="notice">${count === 2 ? (["composite", "optical_sar"].includes(mode) ? "One optical and one SAR image" : "Two aligned images · Before, then after") : "One image"} · ${desc}${fixed ? " · Text sets the report title; select Auto detect to ask a question" : ""}</p>` : ""}`;
 }
 function library() {
   return `<p>Load a scene into Analysis or open a pair in Compare.</p>
@@ -398,8 +398,10 @@ async function attach(files, scene) {
     attachments = [...before, ...next];
     current = null;
     if (scene) {
-      mode = scene.task;
-      question = modes[mode][2] + " · " + scene.title;
+      // Single-image samples suggest a measurement in Auto, rather than
+      // silently treating a newly typed question as a report title.
+      mode = scene.urls.length === 1 ? "auto" : scene.task;
+      question = modes[scene.task][2] + " · " + scene.title;
     }
     if (!scene && attachments.length === 2 && modes[mode][3] === 1) {
       mode =
@@ -574,7 +576,7 @@ async function action(code) {
       }
       if (key === "edit") {
         question = current.live ? "" : current.question;
-        mode = current.live ? "auto" : current.data.trace.task_detected;
+        mode = "auto";
       }
       current = null;
       error = "";

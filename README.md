@@ -39,7 +39,7 @@ Open <http://localhost:4000>. Start with **Nile Delta** and press the arrow to r
 ## Workspace
 
 - Add, drop or paste one or two PNG, JPEG or GeoTIFF images (up to 25 MiB and 25 megapixels per image). The server receives images for previews and again when running analysis. It processes uploaded files for the request. This app has no authentication layer, so use a trusted network or authenticated reverse proxy.
-- Choose **Auto detect** to ask a question. Use the selector to specify a tool directly. For fixed measurements and captions the text serves as a report title. **Compare** has a before/after slider and image order controls. Use registered scenes. Resizing does not correct spatial misalignment.
+- Choose **Auto detect** to ask a question. Single-image samples start in Auto with a suggested measurement that you can replace with a question. Use the selector to specify a tool directly. For fixed measurements and captions the text serves as a report title. **Compare** has a before/after slider and image order controls. Use registered scenes. Resizing does not correct spatial misalignment.
 - **Image library** includes four [NASA GIBS Terra MODIS tiles](frontend/assets/scenes/NASA-GIBS.txt) and six pairs from the sample collection. The orbital wallpaper is illustrative and is never used for inference.
 - **History** stores report previews, questions and evidence in browser IndexedDB by default. Turn automatic history off or delete local reports in **Settings**. Export reports before clearing site data. The profile, preferences, activity and bookmarks are local to this browser. There is no account sync.
 - **Analytics** summarizes retained reports only. Use CSV for timing data, JSON for a report with evidence, and PNG for the evidence image. Downloaded reports can contain sensitive imagery.
@@ -82,7 +82,7 @@ Every specialist tool returns a dictionary with these four required keys:
 | --- | --- |
 | `answer` | Human-readable result or an explicit setup/blocked message. |
 | `evidence_image` | PIL image for the API to overlay/serialize, or `None` when no honest evidence exists. The API returns a `data:image/png;base64,...` URL. |
-| `confidence` | Computed float clamped to `[0.0, 1.0]` when a calibrated score exists. Captioning reports mean token-level generation probability, which is not a calibrated semantic-accuracy score. |
+| `confidence` | Computed float clamped to `[0.0, 1.0]` when a calibrated score exists. Captioning and VQA report mean token-level generation probability, not a calibrated semantic-accuracy score. |
 | `confidence_definition` | Plain-language explanation of what the score does and does not mean. |
 
 The API adds an execution `trace` with `task_detected`, `router_confidence`, `model_used`, `input_images`, `validation_status`, `warnings`, `latency_ms`, and router-score details.
@@ -216,6 +216,9 @@ See [docs/DEMO_SCRIPT.md](docs/DEMO_SCRIPT.md) for the 5-minute rehearsal script
 See [docs/TEAM_WORKFLOW.md](docs/TEAM_WORKFLOW.md) for ownership, branch/PR rules, milestone gates, and the first-session checklist.
 
 ## Known limitations
+
+- Simple unqualified presence/count and selected scene-level paraphrases share a canonical VQA prompt. The trace includes the original question and the actual model prompt. Questions with different subjects, qualifiers, negation or spatial relations are not merged. A response of the wrong answer type is reported as uncertain, not invented or coerced into a prediction.
+- Canonical wording improves repeatability, not factual accuracy. The fine-tuned RSVQA checkpoint is required for the reported satellite-specific benchmark; the general model fallback is labeled in the trace. Free-form, compound, and precise counting questions remain model-limited. Paired-image specialists report visual change or fusion instead of answering arbitrary text questions.
 
 - Change-detection captions are model-generated and can be inaccurate on aerial imagery; treat them as a visual-change hint, not a semantic change classification.
 - Captioning reports mean token-level generation probability; it is not a calibrated semantic-accuracy score.
