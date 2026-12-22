@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover"
+    />
+    <meta name="theme-color" content="#070e19" />
+    <title>TerraVise · Earth observation</title>
+    <meta name="description" content="Compare satellite scenes, measure imagery, and ask evidence-based questions." />
+    <link rel="icon" href="../frontend/assets/mark.svg" />
+    <link rel="stylesheet" href="../frontend/style.css?v=20261222a" />
+    <link rel="preload" href="../frontend/assets/orbit.webp" as="image" />
+    <script type="module" src="workspace.js"></script>
+  <style>.preview-banner{padding:8px 16px;background:#192c43;color:#eaf4fa;font:14px system-ui;line-height:1.4;border-bottom:1px solid #324c60}</style></head>
+  <body>
+    <div id="sky"></div>
+    <button id="shade" aria-label="Close navigation"></button>
+    <aside id="rail" aria-label="Sidebar"></aside>
+    <main>
+      <header>
+        <button
+          id="collapse"
+          aria-label="Toggle navigation"
+          aria-controls="rail"
+        ></button>
+        <div class="crumb">
+          <span>Workspace</span><span id="separator">/</span
+          ><strong id="page"></strong>
+        </div>
+        <button id="status" data-act="health">Connecting</button>
+        <button id="bell" aria-label="Notifications" data-act="bell"></button>
+      </header>
+      <div class="preview-banner"><strong>Browser-only preview.</strong> Basic image measurements run on your device. Trained AI models and original GeoTIFF decoding require the full backend. No uploaded images leave this page.</div><div id="content"></div>
+    </main>
+    <dialog id="dialog"></dialog>
+    <div id="toast" role="status" aria-live="polite"></div>
+  </body>
+</html>
