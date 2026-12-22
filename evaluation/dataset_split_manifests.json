@@ -11,12 +11,14 @@
     "num_classes": 17
   },
   "rsvqa_lr": {
+    "source": "Official RSVQA-LR full release (Zenodo 6344334)",
     "local_path": "datasets/rsvqa_lr/",
-    "source": "dmarsili/RSVQA-LR-2k",
     "splits": {
-      "validation": 2000
+      "train": 57223,
+      "validation": 10005
     },
-    "images_present": true
+    "images_present": null,
+    "provenance": "Reported split in rsvqa_training_metrics.json; 572 training and 100 validation image hashes, no overlap in committed lists. Local source images not independently checked. Earlier 2k manifest archived."
   },
   "cdvqa": {
     "local_path": "datasets/cdvqa/",

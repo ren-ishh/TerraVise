@@ -1,5 +1,6 @@
 # API server and image I/O. Install model dependencies separately.
 fastapi>=0.115,<1
+starlette>=0.37,<2
 uvicorn[standard]>=0.30,<1
 python-multipart>=0.0.12,<1
 Pillow>=10,<13

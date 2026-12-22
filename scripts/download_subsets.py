@@ -324,18 +324,29 @@ def download_cdvqa_images(
     return {"total_needed": len(needed), "present": present, "missing": missing, "output_dir": str(output_dir)}
 
 
-def download_legacy_subsets() -> None:
-    """Stream the original BigEarthNet & VRSBench metadata subsets from Hugging Face."""
+def download_legacy_subsets(allow_remote_code: bool = False) -> None:
+    """Stream the original BigEarthNet & VRSBench metadata subsets from Hugging Face.
+
+    Remote dataset code is never executed by default. The legacy
+    GFM-Bench/BigEarthNet loader may require it; pass
+    ``allow_remote_code=True`` (CLI: ``--allow-remote-code``) only for a
+    dataset revision you have reviewed and trust.
+    """
     from datasets import Dataset, load_dataset
 
     print("Streaming 2,500 BigEarthNet paired tiles...")
-    ds_ben = load_dataset("GFM-Bench/BigEarthNet", split="train", streaming=True, trust_remote_code=True)
+    ds_ben = load_dataset(
+        "GFM-Bench/BigEarthNet",
+        split="train",
+        streaming=True,
+        trust_remote_code=allow_remote_code,
+    )
     ben_subset = list(ds_ben.take(2500))
     Dataset.from_list(ben_subset).save_to_disk(str(REPO_ROOT / "datasets" / "bigearthnet_subset"))
     print("Saved BigEarthNet subset!")
 
     print("Streaming 250 VRSBench samples...")
-    ds_vrs = load_dataset("xiang709/VRSBench", split="validation", streaming=True)
+    ds_vrs = load_dataset("xiang709/VRSBench", split="validation", streaming=True, trust_remote_code=False)
     vrs_subset = list(ds_vrs.take(250))
     Dataset.from_list(vrs_subset).save_to_disk(str(REPO_ROOT / "datasets" / "vrsbench"))
     print("Saved VRSBench subset!")
@@ -346,6 +357,11 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--vrsbench-images", action="store_true", help="Download the 250 VRSBench PNGs referenced in vrsbench_250.json.")
     parser.add_argument("--cdvqa-images", action="store_true", help="Extract External_images/CDVQA/* PNG pairs from jirvin16/TEOChatlas.")
     parser.add_argument("--legacy-subsets", action="store_true", help="Run original HF streaming subset downloaders.")
+    parser.add_argument(
+        "--allow-remote-code",
+        action="store_true",
+        help="Explicitly allow executing remote dataset code for the legacy BigEarthNet loader. Only use for a reviewed, trusted dataset revision.",
+    )
     return parser.parse_args(argv)
 
 
@@ -356,7 +372,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         return
 
     if args.legacy_subsets:
-        download_legacy_subsets()
+        download_legacy_subsets(allow_remote_code=args.allow_remote_code)
     if args.vrsbench_images:
         res = download_vrsbench_images()
         print(json.dumps(res, indent=2))

@@ -115,29 +115,30 @@
     },
     "RSVQA-LR": {
       "status": "evaluated",
-      "dataset": "dmarsili/RSVQA-LR-2k",
+      "dataset": "Official RSVQA-LR full release (Zenodo 6344334)",
       "split": "validation_heldout",
       "heldout_only": true,
-      "val_split_path": "models/blip_vqa_rsvqa/val_split.json",
-      "model": "models/blip_vqa_rsvqa",
-      "num_evaluated": 391,
-      "exact_match_accuracy": 0.7391304347826086,
-      "relaxed_match_accuracy": 0.7493606138107417,
-      "mean_confidence": 0.9270897547683448,
+      "val_split_path": "val_split.json (external V2 checkpoint artifact)",
+      "model": "Full-dataset V2 BLIP-VQA checkpoint (trained output blip_vqa_rsvqa_v2)",
+      "num_evaluated": 10005,
+      "exact_match_accuracy": 0.7401299350324838,
+      "relaxed_match_accuracy": 0.743928035982009,
+      "mean_confidence": 0.9037377549613687,
       "category_breakdown": {
         "yes_no": {
-          "count": 269,
-          "exact_match_accuracy": 0.9553903345724907
+          "count": 6939,
+          "exact_match_accuracy": 0.9455252918287937
         },
         "rural_urban": {
-          "count": 5,
-          "exact_match_accuracy": 1.0
+          "count": 100,
+          "exact_match_accuracy": 0.94
         },
         "numeric": {
-          "count": 117,
-          "exact_match_accuracy": 0.23076923076923078
+          "count": 2966,
+          "exact_match_accuracy": 0.2528658125421443
         }
-      }
+      },
+      "provenance": "Metrics supplied in PR #23; counts and category-weighted accuracy checked against the committed report, not independently re-evaluated."
     },
     "CDVQA": {
       "status": "evaluated",

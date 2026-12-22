@@ -1,0 +1,100 @@
+{
+  "model_name": "Salesforce/blip-vqa-base",
+  "output_dir": "models/blip_vqa_rsvqa",
+  "data_source": "local:datasets/rsvqa_lr (split by image)",
+  "train_samples": 1609,
+  "val_samples": 391,
+  "training_config": {
+    "device": "cuda",
+    "fp16": true,
+    "epochs": 8,
+    "batch_size": 8,
+    "grad_accum": 2,
+    "effective_batch_size": 16,
+    "lr": 5e-05,
+    "weight_decay": 0.01,
+    "warmup_ratio": 0.1,
+    "grad_clip_norm": 1,
+    "unfreeze_vision_layers": 0,
+    "trainable_params": 275139644,
+    "total_params": 361230140,
+    "seed": 42
+  },
+  "before_val": {
+    "loss": 1.6259389082184228,
+    "exact_match_accuracy": 0.2966751918158568,
+    "relaxed_match_accuracy": 0.30434782608695654
+  },
+  "after_val": {
+    "loss": 0.96146681531311,
+    "exact_match_accuracy": 0.7391304347826086,
+    "relaxed_match_accuracy": 0.7493606138107417
+  },
+  "history": [
+    {
+      "epoch": 1,
+      "lr": 4.9906876107113695e-05,
+      "train_loss": 0.9432443472967154,
+      "val_loss": 0.7837612734121435,
+      "val_exact_match_accuracy": 0.6547314578005116,
+      "val_relaxed_match_accuracy": 0.680306905370844
+    },
+    {
+      "epoch": 2,
+      "lr": 4.66663129441455e-05,
+      "train_loss": 0.7536963945297516,
+      "val_loss": 0.7906212720572187,
+      "val_exact_match_accuracy": 0.710997442455243,
+      "val_relaxed_match_accuracy": 0.7237851662404092
+    },
+    {
+      "epoch": 3,
+      "lr": 3.937299593448991e-05,
+      "train_loss": 0.6658850784921142,
+      "val_loss": 0.7743634304884449,
+      "val_exact_match_accuracy": 0.6751918158567775,
+      "val_relaxed_match_accuracy": 0.6879795396419437
+    },
+    {
+      "epoch": 4,
+      "lr": 2.9394319168081087e-05,
+      "train_loss": 0.5941124291357748,
+      "val_loss": 0.765808197619665,
+      "val_exact_match_accuracy": 0.710997442455243,
+      "val_relaxed_match_accuracy": 0.7135549872122762
+    },
+    {
+      "epoch": 5,
+      "lr": 1.8601143820662062e-05,
+      "train_loss": 0.5129872288223821,
+      "val_loss": 0.8401338196623965,
+      "val_exact_match_accuracy": 0.7263427109974424,
+      "val_relaxed_match_accuracy": 0.7365728900255755
+    },
+    {
+      "epoch": 6,
+      "lr": 9.017038065965832e-06,
+      "train_loss": 0.3964550661848079,
+      "val_loss": 0.9366310746468547,
+      "val_exact_match_accuracy": 0.7365728900255755,
+      "val_relaxed_match_accuracy": 0.7442455242966752
+    },
+    {
+      "epoch": 7,
+      "lr": 2.438886579226663e-06,
+      "train_loss": 0.2786615442014615,
+      "val_loss": 0.9365842720431745,
+      "val_exact_match_accuracy": 0.7391304347826086,
+      "val_relaxed_match_accuracy": 0.7519181585677749
+    },
+    {
+      "epoch": 8,
+      "lr": 1e-07,
+      "train_loss": 0.2154016395842088,
+      "val_loss": 0.96146681531311,
+      "val_exact_match_accuracy": 0.7391304347826086,
+      "val_relaxed_match_accuracy": 0.7493606138107417
+    }
+  ],
+  "val_split_path": "models/blip_vqa_rsvqa/val_split.json"
+}
