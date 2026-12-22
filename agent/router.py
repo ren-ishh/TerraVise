@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from functools import lru_cache
-import re
 from typing import Any
-
 
 TOOL_EXAMPLES = {
     "vqa": [
@@ -124,9 +123,21 @@ def _example_embeddings() -> dict[str, Any] | None:
 
 def route_query(query: str) -> Route:
     """Route with MiniLM cosine similarity, falling back to transparent keywords."""
+    # Explicit measurement requests should not trigger a model download.
+    for task, pattern in {
+        "statistics": r"brightness|contrast|image statistics|mean rgb|luminance",
+        "green": r"green cover|green excess|excess green|green pixels",
+        "difference": r"pixel differences?|rgb differences?|pixel change",
+        "composite": r"false[ -]colou?r composite|radar composite",
+    }.items():
+        if re.search(rf"\b(?:{pattern})\b", query, re.IGNORECASE):
+            return Route(task, 1.0, {task: 1.0}, "measurement-keyword")
     model = _semantic_model()
-    embeddings = _example_embeddings()
-    if model is not None and embeddings is not None:
+    try:
+        embeddings = _example_embeddings() if model is not None else None
+    except Exception:
+        embeddings = None
+    if embeddings is not None:
         try:
             import numpy as np
 
@@ -141,7 +152,10 @@ def route_query(query: str) -> Route:
             # Model loading can succeed while tokenization or encoding fails offline.
             pass
 
-    normalized = re.sub(r"[^a-z0-9 ]", " ", query.lower())
+    normalized = re.sub(r"[^a-z0-9]+", " ", query.lower())
+
+    def mentions(*terms):
+        return any(re.search(rf"\b{re.escape(term)}\b", normalized) for term in terms)
     scores = {
         task: sum(
             1 for phrase in phrases
@@ -150,22 +164,22 @@ def route_query(query: str) -> Route:
         for task, phrases in _KEYWORDS.items()
     }
     # Explicit modality and pair language are strong indicators in fallback mode.
-    if any(word in normalized for word in (
-        "sar", "radar", "fusion", "fuse", "both sensors", "both images", "multispectral",
-    )):
+    if mentions(
+        "sar", "radar", "fusion", "fuse", "both sensors", "multispectral",
+    ):
         scores["optical_sar"] += 1.0
-    if any(word in normalized for word in (
-        "between", "before", "after", "changed", "compare", "differences",
+    if mentions(
+        "before", "after", "changed", "compare", "differences", "change",
         "timestamps", "deforested",
-    )):
+    ):
         scores["change_detection"] += 0.75
-    if any(word in normalized for word in (
+    if mentions(
         "describe", "caption", "summarize", "summary", "overview", "description", "overall",
-    )):
+    ):
         scores["captioning"] += 0.75
-    if any(word in normalized for word in (
-        "highlight", "locate", "point out", "where", "draw a box", "boundary", "show the",
-    )):
+    if mentions(
+        "highlight", "locate", "point out", "where", "draw a box", "boundary", "show the", "mark",
+    ):
         scores["grounding"] += 0.75
     scores = {task: min(1.0, score) for task, score in scores.items()}
     best = max(scores, key=scores.get)

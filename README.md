@@ -1,12 +1,12 @@
-# SatQuery AI (Vigyaan)
+# TerraVise
 
-SatQuery AI is an interactive assistant for satellite imagery. A query router selects a specialist for visual question answering, image captioning, zero-shot grounding, bi-temporal change analysis, or optical–SAR fusion. Every result includes visual evidence, a confidence definition, and an execution trace.
+TerraVise is a satellite imagery workspace for comparing scenes, measuring pixel values and asking questions. A query router selects a specialist for visual question answering, image captioning, zero-shot grounding, bi-temporal change analysis, or optical–SAR fusion. Every result includes visual evidence, a confidence definition, and an execution trace.
 
-Repository: <https://github.com/ren-ishh/Vigyaan>
+Repository: <https://github.com/ren-ishh/TerraVise>
 
 ## Status
 
-- FastAPI backend serves the original Vigyaan HTML/CSS/JS frontend.
+- FastAPI serves the workspace with no frontend build step. The base install supports image statistics, visible green excess, pixel difference maps and radar composites.
 - Semantic query router with keyword fallback, upload validation for GeoTIFF/PNG/JPEG, and modality checks.
 - BLIP VQA/captioning, CLIP patch grounding, and CLIP feature-difference change detection are wired.
 - Optical–SAR fusion is implemented but needs the trained `models/optical_sar_fusion.pt` checkpoint. Without it, the API returns an explicit setup message instead of a fabricated prediction.
@@ -17,8 +17,8 @@ Repository: <https://github.com/ren-ishh/Vigyaan>
 Python 3.10 or newer is required. From a clean machine:
 
 ```bash
-git clone https://github.com/ren-ishh/Vigyaan.git
-cd Vigyaan
+git clone https://github.com/ren-ishh/TerraVise.git
+cd TerraVise
 
 python3 -m venv .venv
 source .venv/bin/activate          # Windows: .venv\Scripts\activate
@@ -34,7 +34,21 @@ pip install -r requirements-ai.txt
 uvicorn backend.main:app --reload --port 4000
 ```
 
-Open <http://localhost:4000>. The lightweight install can validate uploads and route queries. Model-backed analysis requires `requirements-ai.txt`; the first request downloads checkpoints from Hugging Face and needs network access. GPU support is optional for inference and most useful for training.
+Open <http://localhost:4000>. Start with **Nile Delta** and press the arrow to run the green excess measurement. Model-backed analysis requires `requirements-ai.txt`; the first request downloads checkpoints from Hugging Face and needs network access. GPU support is optional for inference and most useful for training.
+
+## Workspace
+
+- Add, drop or paste one or two PNG, JPEG or GeoTIFF images (up to 25 MiB and 25 megapixels per image). The server receives images for previews and again when running analysis. It processes uploaded files for the request. This app has no authentication layer, so use a trusted network or authenticated reverse proxy.
+- Choose **Auto detect** to ask a question. Use the selector to specify a tool directly. For fixed measurements and captions the text serves as a report title. **Compare** has a before/after slider and image order controls. Use registered scenes. Resizing does not correct spatial misalignment.
+- **Image library** includes four [NASA GIBS Terra MODIS tiles](frontend/assets/scenes/NASA-GIBS.txt) and six pairs from the sample collection. The orbital wallpaper is illustrative and is never used for inference.
+- **History** stores report previews, questions and evidence in browser IndexedDB by default. Turn automatic history off or delete local reports in **Settings**. Export reports before clearing site data. The profile, preferences, activity and bookmarks are local to this browser. There is no account sync.
+- **Analytics** summarizes retained reports only. Use CSV for timing data, JSON for a report with evidence, and PNG for the evidence image. Downloaded reports can contain sensitive imagery.
+
+### API
+
+`POST /api/preview` accepts multipart `image` and `modality` and returns dimensions and a PNG preview. `POST /api/ask` accepts `query`, `image1`, optional `image2`, `modality1`, `modality2` and an optional `task`. The task can be `auto` (default), `statistics`, `green`, `difference`, `composite`, `vqa`, `captioning`, `grounding`, `change_detection` or `optical_sar`. See `/docs` for the interactive API.
+
+Display measurements use a preview up to 1024 pixels on the longest side. The green threshold is 2G − R − B > 30, and the RGB difference threshold is mean absolute channel difference > 30 on an 8-bit scale. These describe displayed color and cannot establish vegetation health or physical land change. The false-color composite places radar intensity in red and optical brightness in green and blue. It is separate from checkpoint-based fusion classification. Measurements report null confidence and explain the method.
 
 ## Tests
 
@@ -50,7 +64,15 @@ Real-tool integration checks (may download Hugging Face models and needs `requir
 pytest -v -m integration
 ```
 
-Tests live in `tests/test_pipeline.py`. They generate small in-memory PNG fixtures, so they do not require populated `samples/` folders. The integration tests skip fusion-only checks when the trained checkpoint is present and cover the missing-checkpoint fallback when it is absent.
+For a browser smoke test with the server running on port 4000, use a separate shell from the project root. Set `TERRAVISE_URL` for a different local port.
+
+```bash
+pip install playwright
+python -m playwright install chromium
+python scripts/check_workspace.py
+```
+
+Tests in `tests/` generate small in-memory PNG fixtures, so they do not require populated `samples/` folders. The integration tests skip fusion-only checks when the trained checkpoint is present and cover the missing-checkpoint fallback when it is absent.
 
 ## Shared specialist contract
 
@@ -182,7 +204,7 @@ RSVQA-LR accuracy is below the guide's separate 85% gate for Member 2's training
 - `samples/` — small demo pairs and sample-input guidance
 - `tests/` — offline pipeline tests plus optional integration checks
 - `models/` — local-only checkpoint placement (weights are never committed)
-- `frontend/` — existing Vigyaan interface connected to the API
+- `frontend/` — TerraVise workspace, local Inter font and Lucide icons with licenses in assets/
 
 ## Demo rehearsal
 

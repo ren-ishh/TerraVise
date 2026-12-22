@@ -172,7 +172,12 @@ def run_change_detection(
                 sequence = caption_model.generate(**encoded, max_new_tokens=40, do_sample=False)
                 captions.append(blip_processor.decode(sequence[0], skip_special_tokens=True).strip().rstrip("."))
 
-        answer = f"Region shows {captions[0]} changing to {captions[1]}."
+        row, column = divmod(best_index, grid_size)
+        answer = (
+            f"The largest feature difference is at row {row + 1}, column {column + 1} from the top left. "
+            f"Red marks regions above the scene threshold. "
+            f"Model captions for that patch changed from “{captions[0]}” to “{captions[1]}”."
+        )
         confidence = float(np.clip(diff[changed].mean() / 2.0, 0.0, 1.0))
         confidence_definition = (
             "Mean normalized L2 distance (diff / 2.0, bounded in [0, 1]) of CLIP patch embeddings "
@@ -187,6 +192,12 @@ def run_change_detection(
         )
 
     return {
+        "metrics": {
+            "Patch grid": f"{grid_size} × {grid_size}",
+            "Above threshold": f"{int(changed.sum())} / {len(boxes)}",
+            "Peak distance": round(float(diff.max()), 4),
+            "Threshold": round(threshold, 4),
+        },
         "answer": answer,
         "evidence_image": evidence_image,
         "confidence": confidence,
