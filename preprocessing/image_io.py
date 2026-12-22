@@ -15,6 +15,31 @@ TIFF_MAGIC = (b"II*\x00", b"MM\x00*", b"II+\x00", b"MM\x00+")
 CLIP_IMAGE_SIZE = (224, 224)
 CLIP_MEAN = np.array([0.48145466, 0.4578275, 0.40821073], dtype=np.float32)
 CLIP_STD = np.array([0.26862954, 0.26130258, 0.27577711], dtype=np.float32)
+# Defence-in-depth limits shared with upload validation. They bound decoded
+# memory before any band/pixel data is materialised, while remaining far
+# above the tile sizes used by the manual's datasets and demo pairs.
+MAX_IMAGE_PIXELS = 25_000_000
+MAX_IMAGE_BANDS = 16
+MAX_IMAGE_SAMPLES = 128_000_000  # width * height * bands
+
+
+def check_image_dimensions(width: int, height: int, bands: int = 1) -> None:
+    """Raise ValueError when decoded image dimensions exceed safe limits."""
+    width, height, bands = int(width), int(height), int(bands)
+    if width <= 0 or height <= 0:
+        raise ValueError(f"Image dimensions must be positive, got {width}x{height}.")
+    if bands <= 0 or bands > MAX_IMAGE_BANDS:
+        raise ValueError(f"Image has {bands} bands; the limit is {MAX_IMAGE_BANDS}.")
+    pixels = width * height
+    if pixels > MAX_IMAGE_PIXELS:
+        raise ValueError(
+            f"Image has {pixels} pixels; the limit is {MAX_IMAGE_PIXELS}."
+        )
+    if pixels * bands > MAX_IMAGE_SAMPLES:
+        raise ValueError(
+            f"Image has {pixels * bands} band samples; "
+            f"the limit is {MAX_IMAGE_SAMPLES}."
+        )
 _SAR_TAG_PATTERN = re.compile(r"\b(risat|sentinel-?1|sar|sigma0|gamma0|beta0|vv|vh|hh|hv)\b", re.IGNORECASE)
 
 ImageSource = bytes | bytearray | memoryview | str | Path
@@ -160,6 +185,7 @@ def _read_geotiff_dataset(
     """Read an open rasterio GeoTIFF dataset into a 3-channel RGB PIL Image."""
     if dataset.count == 0:
         raise ValueError("GeoTIFF has no raster bands.")
+    check_image_dimensions(dataset.width, dataset.height, dataset.count)
 
     is_sar = (modality.strip().lower() == "sar") if modality else _dataset_looks_like_sar(dataset)
 
@@ -194,6 +220,7 @@ def _read_geotiff_dataset(
 
 def _pil_to_rgb(image: Image.Image, *, is_sar: bool = False) -> Image.Image:
     """Convert a standard PIL image (including 16-bit/float/grayscale SAR) to 3-channel RGB."""
+    check_image_dimensions(image.width, image.height, len(image.getbands()) or 1)
     if image.mode in {"I", "I;16", "I;16B", "I;16L", "F"} or (is_sar and image.mode == "L"):
         arr = np.asarray(image)
         if arr.ndim == 2:

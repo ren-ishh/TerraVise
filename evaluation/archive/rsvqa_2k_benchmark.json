@@ -1,0 +1,26 @@
+{
+  "status": "evaluated",
+  "dataset": "dmarsili/RSVQA-LR-2k",
+  "split": "validation_heldout",
+  "heldout_only": true,
+  "val_split_path": "models/blip_vqa_rsvqa/val_split.json",
+  "model": "models/blip_vqa_rsvqa",
+  "num_evaluated": 391,
+  "exact_match_accuracy": 0.7391304347826086,
+  "relaxed_match_accuracy": 0.7493606138107417,
+  "mean_confidence": 0.9270897547683448,
+  "category_breakdown": {
+    "yes_no": {
+      "count": 269,
+      "exact_match_accuracy": 0.9553903345724907
+    },
+    "rural_urban": {
+      "count": 5,
+      "exact_match_accuracy": 1.0
+    },
+    "numeric": {
+      "count": 117,
+      "exact_match_accuracy": 0.23076923076923078
+    }
+  }
+}

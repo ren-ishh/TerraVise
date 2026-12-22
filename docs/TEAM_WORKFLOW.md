@@ -2,7 +2,7 @@
 
 ## Repository and branch rules
 
-- Canonical repository: <https://github.com/ren-ishh/Vigyaan>
+- Canonical repository: <https://github.com/ren-ishh/TerraVise>
 - Integration branch: protected `main`
 - Work happens on short-lived feature branches opened as pull requests into `main`.
 - Do not push directly to `main`. Do not merge your own PR without review unless you are the designated lead handling a gate.
@@ -38,7 +38,7 @@ Every tool returns `answer`, `evidence_image`, `confidence`, and `confidence_def
 
 - `answer` must be truthful. Missing data/checkpoints produce an explicit setup or blocked message, never a fabricated prediction.
 - `evidence_image` is a PIL image at the tool boundary; the API serializes it as a PNG data URL, or returns `null` when there is no honest evidence.
-- `confidence` is a computed float in `[0.0, 1.0]` when a calibrated score exists. Captioning currently returns `None` with a definition explaining that no calibrated score is reported.
+- `confidence` is a computed float in `[0.0, 1.0]`. Captioning reports mean token-softmax probability across generated caption tokens; like VQA's token confidence, it is a generation-likelihood score, not calibrated semantic accuracy. See the per-tool table in `README.md`.
 - `confidence_definition` must state what the score means and does not mean.
 
 The API response adds a trace with `task_detected`, `router_confidence`, `model_used`, `input_images`, `validation_status`, `warnings`, `latency_ms`, and router-score details.
@@ -55,7 +55,7 @@ The API response adds a trace with `task_detected`, `router_confidence`, `model_
 
 ## First working session (45–60 minutes)
 
-1. Confirm every member has access to `ren-ishh/Vigyaan`; if not, create a fork and open PRs back to `ren-ishh/Vigyaan:main`.
+1. Confirm every member has access to `ren-ishh/TerraVise`; if not, create a fork and open PRs back to `ren-ishh/TerraVise:main`.
 2. Everyone runs the README quickstart and reports the first error with the full message.
 3. Assign the three ownership areas above and agree on the shared tool contract before coding.
 4. Each member opens a small PR; the lead reviews the diff, checks file ownership, and runs `pytest -v -m "not integration"` plus relevant integration checks.
@@ -68,7 +68,7 @@ The API response adds a trace with `task_detected`, `router_confidence`, `model_
 - Copy the fusion checkpoint from `SatQuery_Shared_Artifacts/models/optical_sar_fusion.pt` to `models/optical_sar_fusion.pt`; never commit it.
 - Copy demo images from `SatQuery_Shared_Artifacts/samples/` into the matching `samples/` folders.
 - Hugging Face checkpoints download on first inference and require network access.
-- RSVQA-LR results came from a real run. VRSBench and CDVQA remain Pending until their image files are available and a held-out run is saved under `evaluation/`.
+- All four benchmarks have saved runs under `evaluation/`, with caveats: CDVQA is 200 questions over only 5 image pairs using a CLIP hybrid method, and VRSBench used the base `Salesforce/blip-vqa-base`, not the fine-tuned checkpoint. Quote them with those caveats (see `evaluation/README.md`).
 
 ## Vibe-coding loop
 

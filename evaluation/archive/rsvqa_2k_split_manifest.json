@@ -1,0 +1,8 @@
+{
+  "local_path": "datasets/rsvqa_lr/",
+  "source": "dmarsili/RSVQA-LR-2k",
+  "splits": {
+    "validation": 2000
+  },
+  "images_present": true
+}

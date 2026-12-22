@@ -158,7 +158,7 @@ python scripts/evaluate_benchmarks.py \
   --rsvqa-heldout-only --skip-export-samples
 ```
 
-The current 2k run remains at 73.91% strict held-out exact match and 23.08% numeric accuracy. The full-data target is still pending until a real run exceeds 85% overall and 60% numeric accuracy. Save its actual logs in `evaluation/rsvqa_training_metrics.json`; keep the checkpoint and full dataset out of Git.
+The historical 2k run reported 73.91% strict exact match and 23.08% numeric accuracy. The full-release V2 report in PR #23 records 74.01% overall and 25.29% numeric accuracy on 10,005 validation questions; the 85% overall and 60% numeric targets are still unmet. The submitted logs are in `evaluation/rsvqa_training_metrics.json`; earlier 2k results are archived in `evaluation/archive/`. The V2 weights remain an external artifact, and this merge did not independently rerun inference.
 
 ## Demo samples
 
@@ -188,7 +188,8 @@ Checkpoint: `models/optical_sar_fusion.pt` (local/Drive only) · 17 active class
 
 | Benchmark | Split / model | Evaluated samples | Result | Status |
 | --- | --- | ---: | --- | --- |
-| RSVQA-LR | Image-held-out validation, `models/blip_vqa_rsvqa` | 391 | exact match 73.91%, relaxed match 74.94% | Evaluated |
+| RSVQA-LR (2k historical) | Image-held-out validation | 391 | exact match 73.91%, relaxed match 74.94% | Archived |
+| RSVQA-LR full V2 | Official validation; PR #23 report | 10,005 | exact match 74.01%, relaxed match 74.39% | Reported; not rerun here |
 | CDVQA | TEOChatlas evaluation, CLIP patch feature difference and zero-shot similarity | 200 QA pairs; 1,936 images verified | exact match 35.00% | Evaluated |
 | VRSBench | Validation, `Salesforce/blip-vqa-base`; 250 images | 1,016 QA pairs | exact match 41.63%, relaxed match 47.44% | Evaluated |
 

@@ -8,10 +8,11 @@
     />
     <meta name="theme-color" content="#070e19" />
     <title>TerraVise · Earth observation</title>
+    <meta name="description" content="Compare satellite scenes, measure imagery, and ask evidence-based questions." />
     <link rel="icon" href="assets/mark.svg" />
-    <link rel="stylesheet" href="style.css" />
+    <link rel="stylesheet" href="style.css?v=20261222a" />
     <link rel="preload" href="assets/orbit.webp" as="image" />
-    <script type="module" src="script.js"></script>
+    <script type="module" src="script.js?v=20261222a"></script>
   </head>
   <body>
     <div id="sky"></div>
@@ -34,6 +35,6 @@
       <div id="content"></div>
     </main>
     <dialog id="dialog"></dialog>
-    <div id="toast" role="status"></div>
+    <div id="toast" role="status" aria-live="polite"></div>
   </body>
 </html>
