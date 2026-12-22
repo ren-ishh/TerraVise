@@ -132,6 +132,14 @@ def route_query(query: str) -> Route:
     }.items():
         if re.search(rf"\b(?:{pattern})\b", query, re.IGNORECASE):
             return Route(task, 1.0, {task: 1.0}, "measurement-keyword")
+    # Presence/count questions ask for a textual answer, not a localization
+    # overlay. Keep paired and explicit spatial requests with their specialists.
+    normalized_query = re.sub(r"\s+", " ", re.sub(r"[^a-z0-9 ]", " ", query.lower())).strip()
+    if re.match(r"^(?:is there|are there|are any|how many|how much)\b", normalized_query) and not re.search(
+        r"\b(?:before|after|between (?:these|the two)|change[ds]?|differences?|both (?:images|sensors)|sar|radar|highlight|locate|mark|draw a box)\b",
+        normalized_query,
+    ):
+        return Route("vqa", 1.0, {"vqa": 1.0}, "question-intent")
     model = _semantic_model()
     try:
         embeddings = _example_embeddings() if model is not None else None
@@ -141,12 +149,22 @@ def route_query(query: str) -> Route:
         try:
             import numpy as np
 
-            query_embedding = model.encode(query, normalize_embeddings=True)
-            scores = {
-                task: float(np.asarray(query_embedding @ examples.T).max())
-                for task, examples in embeddings.items()
-            }
-            best = max(scores, key=scores.get)
+            query_embedding = np.asarray(model.encode(query, normalize_embeddings=True), dtype=float).reshape(-1)
+            if query_embedding.size == 0 or not np.isfinite(query_embedding).all():
+                raise ValueError("Invalid query embedding")
+            if set(embeddings) != set(TOOL_EXAMPLES):
+                raise ValueError("Incomplete router embeddings")
+            raw_scores = {}
+            for task, examples in embeddings.items():
+                matrix = np.asarray(examples, dtype=float)
+                if (matrix.ndim != 2 or not matrix.shape[0] or
+                    matrix.shape[1] != query_embedding.size or not np.isfinite(matrix).all()):
+                    raise ValueError("Invalid example embedding")
+                raw_scores[task] = float((matrix @ query_embedding).max())
+            if not all(np.isfinite(score) for score in raw_scores.values()):
+                raise ValueError("Invalid router scores")
+            best = max(raw_scores, key=raw_scores.get)
+            scores = {task: min(1.0, max(0.0, value)) for task, value in raw_scores.items()}
             return Route(best, round(scores[best], 3), scores, "sentence-transformers/all-MiniLM-L6-v2")
         except Exception:
             # Model loading can succeed while tokenization or encoding fails offline.
@@ -169,7 +187,7 @@ def route_query(query: str) -> Route:
     ):
         scores["optical_sar"] += 1.0
     if mentions(
-        "before", "after", "changed", "compare", "differences", "change",
+        "before", "after", "changed", "compare", "differences", "change", "changes",
         "timestamps", "deforested",
     ):
         scores["change_detection"] += 0.75
