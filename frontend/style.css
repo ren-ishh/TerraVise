@@ -1987,6 +1987,7 @@ body.reduced .chat-thread {
   scroll-behavior: auto;
 }
 .chat-turn {
+  scroll-margin-top: 76px;
   display: flex;
   flex-direction: column;
   gap: 14px;

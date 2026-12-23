@@ -60,13 +60,19 @@ export function reports(action, value) {
       const summaries = tx.objectStore("summaries");
       const details = tx.objectStore("reports");
       const entry = action === "put" ? summary(value) : null;
-      const request =
+      if (action === "deleteMany") {
+        for (const id of value) {
+          details.delete(id);
+          summaries.delete(id);
+        }
+      }
+      const request = action === "deleteMany" ? null :
         action === "getAll" ? summaries.getAll() : details[action](value);
       if (entry) summaries.put(entry);
       if (action === "delete" || action === "clear") summaries[action](value);
       tx.oncomplete = () => {
         db.close();
-        resolve(entry || request.result);
+        resolve(entry || request?.result);
       };
       tx.onabort = () => {
         db.close();

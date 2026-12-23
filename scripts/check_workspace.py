@@ -4,10 +4,10 @@ import json
 import os
 from shutil import which
 
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 
 with sync_playwright() as p:
-    b = p.chromium.launch(executable_path=which("chromium"))
+    b = p.chromium.launch(executable_path=os.getenv("CHROMIUM_PATH") or which("chromium"))
     page = b.new_page(viewport={"width": 1360, "height": 840})
     issues = []
     page.on("pageerror", lambda e: issues.append(str(e)))
@@ -16,7 +16,7 @@ with sync_playwright() as p:
     page.goto(os.getenv("TERRAVISE_URL", "http://localhost:4000/"))
 
     def act(s):
-        page.locator(f'[data-act="{s}"]').first.click()
+        page.locator(f'[data-act="{s}"]:visible').first.click()
 
     def go(s):
         page.locator(f'#rail [href="#{s}"]').last.click()
@@ -30,7 +30,7 @@ with sync_playwright() as p:
     page.locator('[data-act^="save:"]').click()
     page.wait_for_selector(".selected")
     with page.expect_download() as d:
-        act("export")
+        page.locator('[data-act^="export:"]').first.click()
     assert json.loads(d.value.path().read_text())["trace"]["task_detected"] == "green"
     act("bell")
     page.wait_for_selector("dialog .option")
@@ -44,13 +44,14 @@ with sync_playwright() as p:
     page.locator('[data-act^="open:"]').click()
     page.wait_for_selector(".answer")
     go("analytics")
-    page.wait_for_selector("meter")
+    page.wait_for_selector('[role="meter"]')
     go("settings")
     act("profile")
     page.locator("dialog input").fill("Tessa")
     page.locator("dialog form button").click()
     page.reload()
     page.wait_for_selector(".profile:has-text('Tessa')")
+    act("new")
     go("library")
     page.wait_for_selector("[data-tif][src]")
     act("sample:6")
@@ -77,17 +78,18 @@ with sync_playwright() as p:
     page.locator("[data-act^='erase:']").click()
     page.wait_for_selector("dialog", state="hidden")
     assert page.locator(".entry").count() == 2
+    act("new")
     go("library")
     act("sample:9")
     page.wait_for_selector(".tile")
     act("submit")
     page.wait_for_selector(".answer")
     assert "radar" in page.locator(".answer").inner_text()
-    act("edit")
+    page.locator('[data-act^="edit:"]').last.click()
     page.locator("#question").fill("Map pixel differences")
     page.keyboard.press("Enter")
-    page.wait_for_selector(".answer")
-    assert "%" in page.locator(".answer").inner_text()
+    expect(page.locator(".chat-turn")).to_have_count(2)
+    assert "%" in page.locator(".chat-turn .answer").last.inner_text()
     go("settings")
     act("clear")
     act("erase")

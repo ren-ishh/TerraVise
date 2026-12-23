@@ -1,5 +1,5 @@
 import { scenes, modes, pages, measurements } from "./catalog.js";
-import { read, write, reports } from "./storage.js";
+import { read, write, reports } from "./storage.js?v=20261223-review";
 
 const $ = (s) => document.querySelector(s);
 const icon = (id) =>
@@ -77,11 +77,18 @@ function setDrawer(open, restoreFocus = false) {
     rail.removeAttribute("aria-modal");
     rail.setAttribute("aria-label", "Sidebar");
   }
-  if (!open && wasOpen && restoreFocus) $("#collapse").focus();
+  if (!open && wasOpen && (restoreFocus || rail.contains(document.activeElement))) $("#collapse").focus();
   syncRailAccessibility();
   if (open && !wasOpen) {
     positionNavIndicator({ animate: false });
-    $("#drawer-close")?.focus();
+    $("#drawer-close")?.focus({ preventScroll: true });
+    // During a visibility transition, the browser can initially refuse focus.
+    const focusDrawer = () => {
+      if (document.body.classList.contains("menu") && !rail.contains(document.activeElement))
+        $("#drawer-close")?.focus({ preventScroll: true });
+    };
+    requestAnimationFrame(focusDrawer);
+    setTimeout(focusDrawer, 320);
   }
 }
 
@@ -406,13 +413,11 @@ function render() {
   setDrawer(false);
   dialog.close();
   nav(changed);
-  draw();
   window.scrollTo(0, 0);
+  draw();
 }
 function draw() {
   if (view === "analysis") {
-    const prevThread = $("#chat-thread");
-    const prevScroll = prevThread ? prevThread.scrollTop : 0;
     content.className = turns.length ? "wrap chat-view" : "home";
     content.innerHTML = turns.length ? chatThread() : home();
     const nextThread = $("#chat-thread");
@@ -423,17 +428,13 @@ function draw() {
         );
         scrollTurnId = null;
         if (added) {
-          added.scrollIntoView({
-            behavior:
-              profile.reduced ||
-              matchMedia("(prefers-reduced-motion: reduce)").matches
-                ? "auto"
-                : "smooth",
-            block: "start",
+          requestAnimationFrame(() => {
+            if (added.isConnected) added.scrollIntoView({
+              behavior: reducedMotion() ? "auto" : "smooth",
+              block: "start",
+            });
           });
         }
-      } else if (prevThread) {
-        nextThread.scrollTop = prevScroll;
       }
     }
     const input = $("#question");
@@ -564,21 +565,19 @@ function normalizeTurn(r, live = false) {
     ...r,
     chatId: r.chatId ?? r.id,
     timestamp,
-    reportPayload:
-      r.reportPayload ?? buildReportPayload(r.data, r.question, r.inputs),
     live,
   };
 }
 function chatThread() {
   return `<div class="chat-header row">
-  <div class="chat-title"><h1>Analysis chat</h1><em>${turns.length} ${turns.length === 1 ? "turn" : "turns"}</em></div>
+  <div class="chat-title"><h1>Analysis chat</h1><em>${turns.length} ${turns.length === 1 ? "turn" : "turns"}</em></div>${btn("new", "plus", "New analysis")}
  </div>
  <div id="chat-thread" class="chat-thread" role="log">
-  ${turns.map((r, i) => report(r, i)).join("")}
+  ${turns.map((r) => report(r)).join("")}
  </div>
  <div class="chat-composer">${composer()}</div>`;
 }
-function report(r, i = 0) {
+function report(r) {
   const {
     trace,
     metrics,
@@ -597,10 +596,10 @@ function report(r, i = 0) {
     r.saved ? "selected" : "",
   );
   return `<section class="chat-turn result" data-turn-id="${r.id}">
- ${i === 0 ? `<div class="row"><div class="turn-heading"><h1>${modes[task][0]}</h1><time datetime="${new Date(ts).toISOString()}">${date(ts)}</time></div>${saveBtn}</div>` : ""}
+ <div class="row"><div class="turn-heading"><h2>${modes[task][0]}</h2><time datetime="${new Date(ts).toISOString()}">${date(ts)}</time></div>${saveBtn}</div>
  <div class="request">${attachmentRow(false, r.inputs, r.id)}<p>${esc(r.question)}</p></div>
  <article class="glass panel">
- <div class="row"><h2>Findings</h2><div class="row"><em>${date(ts)}</em>${i > 0 ? saveBtn : ""}</div></div>
+ <div class="row"><h2>Findings</h2></div>
  <p class="answer">${esc(answer)}</p>
  ${
    metrics
@@ -614,7 +613,7 @@ function report(r, i = 0) {
  ${trace.warnings.map((w) => `<p class="warn">${esc(w)}</p>`).join("")}
  <details ${profile.trace ? "open" : ""}><summary>Execution trace · ${(trace.latency_ms / 1000).toFixed(2)} s</summary>
  <pre>${esc(JSON.stringify(trace, null, 2))}</pre></details>
- <div class="actions">${btn("copy:" + r.id, "copy", "Copy answer")}${btn("export:" + r.id, "download", "Download Report (satquery_report.json)")}${src ? btn("png:" + r.id, "image", "Evidence") : ""}${btn("edit:" + r.id, "square-pen", "Reuse question")}</div>
+ <div class="actions">${btn("copy:" + r.id, "copy", "Copy answer")}${btn("export:" + r.id, "download", "Download report")}${src ? btn("png:" + r.id, "image", "Evidence") : ""}${btn("edit:" + r.id, "square-pen", "Reuse question")}</div>
  </article></section>`;
 }
 function historyEntries() {
@@ -860,7 +859,7 @@ async function attach(files, scene) {
 function download(url, name) {
   const a = document.createElement("a");
   a.href = url;
-  a.download = name === "satquery_report.json" ? name : "terravise-" + name;
+  a.download = "terravise-" + name;
   a.click();
 }
 function fileExport(text, name, type) {
@@ -924,9 +923,7 @@ async function run() {
     if (!data.evidence_image && data.trace.task_detected === "optical_sar")
       throw Error(data.answer);
     const now = Date.now();
-    const id = turns.some((t) => t.id === now)
-      ? turns[turns.length - 1].id + 1
-      : now;
+    const id = Math.max(now, ...turns.map(t => t.id + 1), ...(records.length ? [records[0].id + 1] : []));
     const chatId = turns[0]?.chatId ?? turns[0]?.id ?? id;
     const inputs = attachments.map(({ file, ...rest }) => rest);
     const turn = {
@@ -936,7 +933,6 @@ async function run() {
       chatId,
       timestamp: id,
       inputs,
-      reportPayload: buildReportPayload(data, query, inputs),
       saved: false,
       live: true,
     };
@@ -1014,6 +1010,12 @@ async function action(code) {
       "edit",
       "use",
       "mode",
+      "back",
+      "delete",
+      "delete-chat",
+      "clear",
+      "erase",
+      "erase-chat",
     ].includes(key)
   )
     return toast("Wait for the current request to finish.");
@@ -1024,7 +1026,6 @@ async function action(code) {
     case "back":
     case "edit": {
       const target = item || current;
-      if (target && !target.live && view !== "compare") attachments = [];
       if (key === "back" && current) {
         mode = "auto";
         question = "";
@@ -1055,6 +1056,8 @@ async function action(code) {
         const listEl = dialog.querySelector(".mode-list");
         const chosen = listEl?.querySelector(`[data-act="use:${arg}"]`);
         if (listEl && chosen && mode !== arg) {
+          if (listEl.dataset.selecting) return;
+          listEl.dataset.selecting = "true";
           listEl.style.pointerEvents = "none";
           listEl.querySelectorAll(".option").forEach((o) => {
             const match = o === chosen;
@@ -1066,13 +1069,17 @@ async function action(code) {
           });
           positionOptionIndicator(listEl, { animate: true });
           await new Promise((r) => setTimeout(r, 230));
+          if (!dialog.open || !listEl.isConnected) return;
         }
       }
-      if (current && !current.live && view !== "compare") attachments = [];
       if (question.startsWith(modes[mode][2] + " · ")) question = "";
       mode = arg;
       error = "";
-      go("analysis");
+      if (view === "analysis") {
+        dialog.close();
+        draw();
+        $("#question")?.focus();
+      } else go("analysis");
       break;
     }
     case "sample":
@@ -1148,6 +1155,7 @@ async function action(code) {
       } else toast("Report no longer available.");
       break;
     case "save": {
+      if (!item) return toast("Report no longer available.");
       const saved = !item.saved;
       if (!saved && !profile.history) {
         confirmation("Remove saved report?", "erase:" + id);
@@ -1180,7 +1188,8 @@ async function action(code) {
           .filter((r) => (r.chatId ?? r.id) === id)
           .map((r) => r.id),
       );
-      await Promise.all(Array.from(targetIds, (tid) => reports("delete", tid)));
+      for (const t of turns) if ((t.chatId ?? t.id) === id) targetIds.add(t.id);
+      await reports("deleteMany", [...targetIds]);
       records = records.filter((r) => !targetIds.has(r.id));
       turns = turns.filter((t) => (t.chatId ?? t.id) !== id);
       current = turns[turns.length - 1] ?? null;
@@ -1200,19 +1209,12 @@ async function action(code) {
       if (arg) await reports("delete", id);
       else await reports("clear");
       records = records.filter((r) => arg && r.id !== id);
-      turns.forEach((t) => {
-        if (!arg || t.id === id) t.saved = false;
-      });
-      if (!arg || current?.id === id) {
-        if (!arg || !current?.live) {
-          turns = turns.filter((t) => arg && t.id !== id);
-          current = turns[turns.length - 1] ?? null;
-        }
-        if (!busy && !turns.length) {
-          attachments = [];
-          mode = "auto";
-          question = error = "";
-        }
+      turns = turns.filter((t) => arg && t.id !== id);
+      current = turns[turns.length - 1] ?? null;
+      if (!turns.length) {
+        attachments = [];
+        mode = "auto";
+        question = error = "";
       }
       events = events.filter((e) => !e.id || (arg && e.id !== id));
       persist("events", events);
@@ -1221,19 +1223,19 @@ async function action(code) {
       draw();
       break;
     case "copy": {
-      const turn = turns.find((r) => r.id === id) || current;
+      const turn = turns.find((r) => r.id === id);
+      if (!turn) return toast("Report no longer available.");
       await navigator.clipboard.writeText(turn.data.answer);
       toast("Answer copied");
       break;
     }
     case "export": {
-      const turn = turns.find((r) => r.id === id) || current;
-      const payload =
-        turn.reportPayload ??
-        buildReportPayload(turn.data, turn.question, turn.inputs);
+      const turn = turns.find((r) => r.id === id);
+      if (!turn) return toast("Report no longer available.");
+      const payload = buildReportPayload(turn.data, turn.question, turn.inputs);
       fileExport(
         JSON.stringify(payload, null, 2),
-        "satquery_report.json",
+        turn.id + ".json",
         "application/json",
       );
       break;
@@ -1375,6 +1377,16 @@ document.addEventListener("change", async (e) => {
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && document.body.classList.contains("menu")) {
     setDrawer(false, true);
+    return;
+  }
+  const option = e.target.closest('.mode-list [role="radio"]');
+  if (option && ["ArrowDown", "ArrowUp", "ArrowRight", "ArrowLeft", "Home", "End"].includes(e.key)) {
+    e.preventDefault();
+    const items = Array.from(option.closest(".mode-list").querySelectorAll('[role="radio"]'));
+    const i = items.indexOf(option);
+    const next = e.key === "Home" ? 0 : e.key === "End" ? items.length - 1 :
+      (i + (["ArrowDown", "ArrowRight"].includes(e.key) ? 1 : -1) + items.length) % items.length;
+    items[next].focus();
     return;
   }
   if (dialog.open) return;
