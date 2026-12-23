@@ -43,7 +43,7 @@ export async function localPost(path, body, signal) {
   const task = mode === "auto" ? requestTask(query) : mode;
   if (!modes[task])
     throw Error(
-      "Try “Classify this scene”, “Measure brightness” or “Map green cover”. Open-ended questions require the full server.",
+      "Try “Classify this scene”, “Measure brightness” or “Map green cover”. For a text follow-up, choose Chat. Open-ended image questions need the server edition.",
     );
   const region = JSON.parse(body.get("region"));
   const pair = body.has("image2");

@@ -2059,3 +2059,17 @@ body.reduced .chat-thread {
  .candidates .region-grid button {padding:8px 5px}
  .candidates .region-grid em{font-size:11px}
 }
+
+.conversation .request { margin-left:auto; max-width:min(90%,640px) }
+.conversation article { padding: 0 4px 14px; }
+.conversation article strong {display:inline-flex;gap:9px;align-items:center;color:var(--ice)}
+.conversation article strong svg {width:21px;height:21px}
+.conversation .answer,.notice.stream {font-size:17px;line-height:1.65;letter-spacing:-.01em;color:#e5f0ff;text-align:left;white-space:pre-wrap;overflow-wrap:anywhere}
+.conversation .actions {margin-top:14px}
+.conversation .actions button {font-size:13px}
+.local-note {font-size:12px;line-height:1.45;color:var(--muted);margin:12px auto 0;text-align:center}
+.notice.stream {background:#0a1627f2;padding:16px;border-radius:14px}
+
+.conversation .answer b{font-weight:650;color:#fff}
+.conversation .answer code{color:var(--ice);background:#8fbcff18;padding:1px 4px;border-radius:4px}
+.notice.stream{max-height:32vh;overflow:auto}

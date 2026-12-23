@@ -10,7 +10,7 @@ from PIL import Image
 
 from agent.region import parse_region
 from agent.router import route_query
-from agent.tools import reasoning, remote, scenes, single_image
+from agent.tools import landuse, reasoning, remote, scenes, single_image
 from backend.main import app
 
 client = TestClient(app)
@@ -91,6 +91,11 @@ def test_uninformative_image_skips_classification(monkeypatch):
 
 
 def test_ranks_and_localization(monkeypatch):
+    def missing(_):
+        raise OSError
+
+    monkeypatch.setattr(landuse, "scores", missing)
+    monkeypatch.setattr(remote, "cached", lambda: True)
     monkeypatch.setattr(
         remote, "vectors", lambda ims: np.tile([0.22, 0.219, 0.14], (len(ims), 1))
     )
@@ -163,14 +168,14 @@ def test_opt_in_reasoning_keeps_qualifiers_and_leaves_measurements_alone(monkeyp
 
 
 @pytest.mark.integration
-def test_cached_remoteclip_scene():
-    if not remote.cached():
-        pytest.skip("Requires the pinned RemoteCLIP weights")
+def test_cached_landuse_scene():
+    if not landuse.cached():
+        pytest.skip("Requires the pinned RESISC45 weights")
     path = Path(__file__).resolve().parents[1] / "samples/optical/optical_01.jpg"
     data = ask(
         "Classify this scene", (path.name, path.read_bytes(), "image/jpeg")
     ).json()
-    assert data["trace"]["model_used"] == remote.MODEL
+    assert data["trace"]["model_used"] == landuse.MODEL
     assert len(data["regions"]) == 9
     assert len(data["rankings"]) == 3
     scores = [r["score"] for r in data["rankings"]]

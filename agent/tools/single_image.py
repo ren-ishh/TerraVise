@@ -128,8 +128,8 @@ def answer_question(data: bytes, filename: str, question: str) -> dict[str, Any]
         "status": "completed",
     }
     if question == "What is visible in this image?" and min(image.size)>=64:
-        from agent.tools import remote, scenes
-        if remote.cached():
+        from agent.tools import landuse, remote, scenes
+        if landuse.cached() or remote.cached():
             try:
                 context = scenes.scene_report(image.copy())
             except (ImportError, OSError, RuntimeError, ValueError):
@@ -137,6 +137,7 @@ def answer_question(data: bytes, filename: str, question: str) -> dict[str, Any]
                 return result
             if context.get("rankings"):
                 result["scene_context"] = context["answer"]
+                result["scene_model"] = context["scene_model"]
                 result["answer_status"] = context["answer_status"]
                 result["confidence_definition"] += " " + context["confidence_definition"]
                 result["rankings"] = context["rankings"]

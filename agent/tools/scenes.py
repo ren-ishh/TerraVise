@@ -7,7 +7,7 @@ import re
 import numpy as np
 from PIL import ImageDraw
 
-from agent.tools import remote
+from agent.tools import landuse, remote
 from preprocessing.image_io import load_rgb
 
 POSITIONS = (
@@ -105,7 +105,7 @@ def ranks(scores):
     ]
 
 
-def scene_report(image):
+def scene_report(image, *, download=False):
     image.thumbnail((1280, 1280))
     if min(image.size) < 32 or np.asarray(image.convert("L")).std() < 1:
         return {
@@ -118,7 +118,19 @@ def scene_report(image):
         }
     detailed = min(image.size) >= 144
     boxes, patches = tiles(image, 3) if detailed else ([], [])
-    scores = remote.vectors([image, *patches]) @ remote.vocabulary().T
+    model = remote.MODEL
+    scores = None
+    fallback = False
+    if download or landuse.cached():
+        try:
+            scores = landuse.scores([image, *patches])
+            model = landuse.MODEL
+        except (ImportError, OSError, ValueError, RuntimeError):
+            if not remote.cached():
+                raise
+            fallback = True
+    if scores is None:
+        scores = remote.vectors([image, *patches]) @ remote.vocabulary().T
     choices = ranks(scores[0])
     label = choices[0]["label"]
     first, second = np.sort(scores[0])[-2:][::-1]
@@ -127,7 +139,7 @@ def scene_report(image):
     answer = (
         f"The closest scene matches are {label} and {choices[1]['label']}. The scores are close."
         if weak
-        else f"The closest scene match is {label}."
+        else f"The closest scene match is {label}. The next two matches are {choices[1]['label']} and {choices[2]['label']}."
     )
     evidence = image.copy()
     regions = []
@@ -158,9 +170,18 @@ def scene_report(image):
         else:
             answer += " No local view independently ranked the same label first. Inspect the alternatives."
             weak = True
+    if detailed:
+        if matches:
+            answer += " The yellow outline marks the strongest local match."
+    else:
+        answer += " This view is too small for nine useful local comparisons."
+    if model == landuse.MODEL and image.width != image.height:
+        answer += " Each prediction uses a center crop. Check the edges separately with Focus area."
     return {
         "answer": answer,
         "evidence_image": evidence,
+        "scene_model": model,
+        "scene_fallback": fallback,
         "rankings": choices,
         "regions": regions,
         "answer_status": "uncertain" if weak else "candidate",

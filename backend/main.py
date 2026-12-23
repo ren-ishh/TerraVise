@@ -20,10 +20,12 @@ from PIL import Image
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from agent import conversation
+from agent.tools.explain import short_answer
 from agent.questions import answer_matches_type, canonical_question
 from agent.region import crop, parse_region
 from agent.router import TOOL_EXAMPLES, Route, route_query
-from agent.tools import reasoning, remote, scenes
+from agent.tools import landuse, reasoning, remote, scenes
 from agent.tools.measurements import METHODS, measure
 from agent.tools.model_cache import get_active_blip_vqa_model_id, model_capability_flags
 from agent.tools.paired_image import (
@@ -49,7 +51,19 @@ app = FastAPI(title="TerraVise", version="0.1.0")
 
 
 _CACHEABLE_SUFFIXES = frozenset(
-    {".css", ".js", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".ico", ".woff", ".woff2"}
+    {
+        ".css",
+        ".js",
+        ".png",
+        ".jpg",
+        ".jpeg",
+        ".gif",
+        ".svg",
+        ".webp",
+        ".ico",
+        ".woff",
+        ".woff2",
+    }
 )
 _STATIC_MAX_AGE = 604800  # one week
 
@@ -130,7 +144,10 @@ class _ResponseHeadersMiddleware:
 
         async def send_with_headers(message: dict) -> None:
             if message["type"] == "http.response.start":
-                set_cache = cache_control is not None and message["status"] in (200, 304)
+                set_cache = cache_control is not None and message["status"] in (
+                    200,
+                    304,
+                )
                 strip = managed | ({b"cache-control"} if set_cache else set())
                 headers = [
                     (name, value)
@@ -217,9 +234,11 @@ async def health() -> dict[str, Any]:
         "fusion_checkpoint": fusion,
         "models": flags,
         "capabilities": {
+            "chat": conversation.available(),
+            "scene_classifier_cached": landuse.cached(),
             "qwen_local": reasoning.enabled(),
             "remote_clip_cached": remote.cached(),
-            "scene": ai and remote.available(),
+            "scene": ai,
             "vqa": ai,
             "captioning": ai,
             "grounding": ai,
@@ -249,7 +268,9 @@ def render_preview(image, modality):
         rgb = load_rgb(content, file.name, modality=modality)
         width, height = rgb.size
         rgb.thumbnail((768, 768))
-        return JSONResponse({"src": _image_data_url(rgb), "width": width, "height": height})
+        return JSONResponse(
+            {"src": _image_data_url(rgb), "width": width, "height": height}
+        )
     except (ValueError, OSError):
         return JSONResponse({"error": "Unable to decode image."}, status_code=422)
 
@@ -271,9 +292,7 @@ async def _upload_field_error(request: Request) -> str | None:
     except Exception:
         return None  # FastAPI already parsed the body; don't mask its result.
     fields = [
-        name
-        for name, value in form.multi_items()
-        if getattr(value, "filename", None)
+        name for name, value in form.multi_items() if getattr(value, "filename", None)
     ]
     unknown = [name for name in fields if name not in _UPLOAD_FIELDS]
     if unknown:
@@ -296,6 +315,7 @@ async def ask(
     query: str = Form(...),
     task: str = Form("auto"),
     region: str | None = Form(None),
+    history: str | None = Form(None),
     image_a: UploadFile | None = File(default=None),
     image_b: UploadFile | None = File(default=None),
     modality_a: str = Form(default="Optical"),
@@ -309,7 +329,7 @@ async def ask(
     query = query.strip()
     if not query:
         return JSONResponse(
-            {"error": "Enter a question about the uploaded image."}, status_code=400
+            {"error": "Enter a question or message."}, status_code=400
         )
 
     if len(query) > MAX_QUERY_CHARS:
@@ -326,6 +346,27 @@ async def ask(
     second_image = image2 or image_b
     first_modality = modality1 if modality1 is not None else modality_a
     second_modality = modality2 if modality2 is not None else modality_b
+    if task == "chat" or (
+        task == "auto"
+        and not first_image
+        and not second_image
+        and conversation.quick_reply(query) != conversation.CONFIG["replies"]["imagery"]
+    ):
+        if first_image or second_image or region is not None:
+            return JSONResponse(
+                {
+                    "error": "Text chat accepts only messages. Choose an image tool for attachments."
+                },
+                status_code=422,
+            )
+        try:
+            previous = conversation.context(history)
+        except ValueError:
+            return JSONResponse(
+                {"error": "Use up to four question and answer pairs for history."},
+                status_code=422,
+            )
+        return await run_in_threadpool(chat_response, query, previous, t0)
     if not first_image and second_image:
         return JSONResponse({"error": "Provide the first image."}, status_code=422)
     if (
@@ -344,7 +385,57 @@ async def ask(
         return JSONResponse(
             {"error": "Select a valid rectangle inside the image."}, status_code=422
         )
-    return await run_in_threadpool(locked_analyze, task, query, uploads, modalities, t0, box)
+    return await run_in_threadpool(
+        locked_analyze, task, query, uploads, modalities, t0, box
+    )
+
+
+def chat_response(query, history, t0):
+    try:
+        with _INFERENCE_LOCK:
+            answer, model = conversation.reply(query, history)
+    except ImportError:
+        return JSONResponse(
+            {"error": "Install requirements-chat.txt to enable open-ended local chat."},
+            status_code=503,
+        )
+    except (OSError, ValueError, RuntimeError):
+        logger.exception("Chat model failed")
+        return JSONResponse(
+            {
+                "error": "Chat could not start. Check the model files or try a shorter message."
+            },
+            status_code=503,
+        )
+    trace = make_trace(
+        "chat",
+        model,
+        0,
+        None,
+        "passed",
+        answer,
+        {},
+        "manual",
+        query=query,
+        latency_ms=(perf_counter() - t0) * 1000,
+    )
+    trace["context_turns_supplied"] = len(history)
+    if model == conversation.MODEL:
+        trace["model_revision"] = conversation.REVISION
+    return JSONResponse(
+        {
+            "answer": answer,
+            "status": "completed",
+            "query": query,
+            "model_used": model,
+            "inputs": [],
+            "used_images": [],
+            "trace": trace,
+            "confidence": None,
+            "evidence_image": None,
+            "confidence_definition": "Text conversation. No image inference or accuracy score.",
+        }
+    )
 
 
 def locked_analyze(task, query, uploads, modalities, t0, box=None):
@@ -400,8 +491,14 @@ def analyze(task, query, uploads, modalities, t0, box=None):
             result = measure(route.task, files, modalities)
             model_used = METHODS[route.task]
         elif route.task == "scene":
-            result = scenes.scene_report(load_rgb(contents[0], files[0].name))
-            model_used = None if result.get("inference_skipped") else remote.MODEL
+            result = scenes.scene_report(
+                load_rgb(contents[0], files[0].name), download=True
+            )
+            model_used = result.get("scene_model")
+            if result.get("scene_fallback"):
+                warnings.append(
+                    "The fine-tuned scene model was unavailable. RemoteCLIP supplied this ranking instead."
+                )
         elif reasoning.enabled() and (
             route.task == "vqa"
             or (task == "auto" and route.task in {"captioning", "change_detection"})
@@ -414,18 +511,19 @@ def analyze(task, query, uploads, modalities, t0, box=None):
             model_prompt = question.model_prompt
             result = answer_question(contents[0], files[0].name, model_prompt)
             model_used = get_active_blip_vqa_model_id()
+            result["short_answer"] = result["answer"]
             if result.get("scene_context"):
                 short = result["answer"].strip()
                 result["answer"] = (
                     f"BLIP suggests “{short.rstrip('.')}”.\n"
-                    f"RemoteCLIP compares the wider scene. {result['scene_context']}"
+                    f"Across the wider scene, the separate land-use model found the following. {result['scene_context']}"
                 )
                 warnings.append(
-                    "The additional scene ranking uses RemoteCLIP. The token score applies only to the short VQA response."
+                    "The token score applies only to the short visual answer."
                 )
             if result.get("context_unavailable"):
                 warnings.append(
-                    "The additional scene ranking could not load. Only the short answer is available."
+                    "The scene ranking could not load. The response uses the visual question model alone."
                 )
             if question.answer_type == "count":
                 warnings.append(
@@ -461,6 +559,10 @@ def analyze(task, query, uploads, modalities, t0, box=None):
                 warnings.append(
                     "The generated response did not match the requested answer type."
                 )
+            elif not result.get("scene_context") and (
+                question.answer_type == "count" or len(result["answer"].split()) <= 3
+            ):
+                result["answer"] = short_answer(question, result["short_answer"])
         elif route.task == "captioning":
             result = caption_image(contents[0], files[0].name)
             model_used = "Salesforce/blip-image-captioning-base"
@@ -545,8 +647,14 @@ def analyze(task, query, uploads, modalities, t0, box=None):
     if selection:
         trace["region"] = selection
     if result.get("scene_context"):
-        trace["context_model"] = remote.MODEL
-        trace["context_revision"] = remote.REVISION
+        trace["context_model"] = result["scene_model"]
+        trace["context_revision"] = (
+            landuse.REVISION
+            if result["scene_model"] == landuse.MODEL
+            else remote.REVISION
+        )
+    if model_used == landuse.MODEL:
+        trace["model_revision"] = landuse.REVISION
     if model_used == remote.MODEL:
         trace["model_revision"] = remote.REVISION
     if target:
@@ -557,7 +665,12 @@ def analyze(task, query, uploads, modalities, t0, box=None):
     trace["tool_confidence"] = result.get("confidence")
     trace["tool_confidence_definition"] = result.get("confidence_definition")
     report = {key: value for key, value in result.items() if key != "evidence_image"}
-    report.update({key: trace[key] for key in ("status", "query", "inputs", "used_images", "model_used")})
+    report.update(
+        {
+            key: trace[key]
+            for key in ("status", "query", "inputs", "used_images", "model_used")
+        }
+    )
     report["trace"] = trace
     report["evidence_image"] = _image_data_url(result.get("evidence_image"))
     return JSONResponse(report)

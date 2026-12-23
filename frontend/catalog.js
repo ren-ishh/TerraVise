@@ -1,6 +1,7 @@
 // The science tools share an upload contract but use different numbers of inputs.
 export const modes = {
   auto: ["Auto detect", "orbit", "Route a question to a specialist", 0],
+  chat: ["Chat", "send-horizontal", "Talk without sending images", 0],
   scene: [
     "Scene matches",
     "layers-2",

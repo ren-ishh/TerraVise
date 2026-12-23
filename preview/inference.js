@@ -67,6 +67,28 @@ async function init() {
   if (!meta.ok || !data.ok) throw Error("Unable to load the on-device model.");
   return [await meta.json(), new Float32Array(await data.arrayBuffer())];
 }
+const cues = {
+  "Annual crops":
+    "Check for fields with distinct boundaries and different growth stages. A second date can help distinguish a seasonal crop from pasture.",
+  Forest:
+    "Check for continuous, uneven canopy texture. A dark patch alone could also be a shadow or water.",
+  "Herbaceous vegetation":
+    "Look for low, irregular plant cover. Straight fences and repeated field boundaries would also support managed pasture.",
+  Highway:
+    "Look for a continuous strip with junctions or parallel lanes. A single bright line could also be a cleared corridor.",
+  Industrial:
+    "Look for large rectangular roofs, storage yards and access roads. Compare their size with nearby residential blocks.",
+  Pasture:
+    "Check for fairly uniform grass within field boundaries. Cropland can look similar between growing seasons.",
+  "Permanent crops":
+    "Look for evenly spaced rows or repeated crowns, as in an orchard. A later image can help confirm that the pattern persists.",
+  Residential:
+    "Look for groups of small roofs connected by local streets. Fewer, much larger roofs could point to industrial use.",
+  River:
+    "Check whether a continuous channel curves through the image. Shadows and roads can also create narrow dark lines.",
+  "Sea or lake":
+    "Look for broad, smooth water and a consistent shoreline. A wider view can help distinguish open sea from an inland lake.",
+};
 export async function classify(tile) {
   if (!model)
     model = init().catch((e) => {
@@ -80,9 +102,12 @@ export async function classify(tile) {
     rankings,
     ranking_label: "Model score",
     answer_status: close ? "uncertain" : "candidate",
-    answer: close
-      ? `The model cannot clearly distinguish ${first.label.toLowerCase()} from ${second.label.toLowerCase()}.`
-      : `The closest of the ten land-use classes is ${first.label.toLowerCase()}.`,
+    answer:
+      (close
+        ? `The model cannot clearly distinguish ${first.label.toLowerCase()} from ${second.label.toLowerCase()}.`
+        : `The closest of the ten land-use classes is ${first.label.toLowerCase()}. The next closest match is ${second.label.toLowerCase()}.`) +
+      " " +
+      cues[first.label],
     confidence_definition:
       "Trained on 64 × 64 Sentinel-2 RGB tiles covering about 640 m per side in Europe. Scores compare ten categories only. Other scales, cloud, snow and non-satellite photos can produce confident errors.",
   };

@@ -27,7 +27,7 @@ flowchart TD
     end
 
     subgraph Tools["Specialist tools (agent/tools/) — shared 4-key contract"]
-        GEO["RemoteCLIP scene ranking and subject-specific comparison"]
+        GEO["Fine-tuned CLIP scene ranking and RemoteCLIP comparison"]
         RGB["Display-space measurements"]
         VLM["Opt-in local Qwen3-VL"]
         VQA["VQA<br/>BLIP-VQA: fine-tuned<br/>models/blip_vqa_rsvqa if present,<br/>else Salesforce/blip-vqa-base"]
@@ -46,6 +46,8 @@ flowchart TD
 
     UI -->|"multipart upload + query"| ASK
     UI --> STATIC
+    ASK -->|text and optional history| CHAT["conversation.py · guide or local Qwen3"]
+    CHAT --> TRACE
     ASK --> ROUTER
     ROUTER -->|"task + confidence + scores"| VALID
     VALID -->|"422 with message if invalid"| UI
@@ -82,7 +84,8 @@ flowchart TD
 
 | Task | Implementation | Evidence returned |
 | --- | --- | --- |
-| Scene matches | RemoteCLIP with three prompts per class | Top three labels, score gap and optional 3 × 3 local grid |
+| Chat | Shared guide or Qwen3-0.6B on CPU or in the browser | Text and up to four previous turns |
+| Scene matches | CLIP fine-tuned on RESISC45 with 18 prompts per label and a cached RemoteCLIP fallback | Top three labels, score gap and optional 3 × 3 local grid |
 | Targeted change | RemoteCLIP comparison for a supported subject | Before and after similarities and a signed 4 × 4 map |
 | Local reasoning | Optional Qwen3-VL, using the original question and up to two images | Interpretation and image preview |
 | Measurements | RGB statistics, green cover and changes, pixel difference and radar composite | Metrics and display-space image |

@@ -24,6 +24,32 @@ for (const scene of scenes) {
   for (const url of scene.urls) assert.ok(existsSync(asset(url)), url);
 }
 assert.equal(requestTask("How many cars are there?"), null);
+assert.equal(requestTask("What is this?"), "scene");
+for (const file of [
+  "assistant.js",
+  "assets/chat/wllama.js",
+  "assets/chat/wllama.wasm",
+  "assets/chat/compat.wasm",
+]) {
+  assert.ok(existsSync(asset(file)), file);
+}
+globalThis.fetch = async (url) => new Response(readFileSync(url));
+const { localChat, history } = await import(asset("dialogue.js"));
+const signal = new AbortController().signal;
+for (const [query, expected] of [
+  ["Hello!", /Hi/],
+  ["What is NDVI?", /near-infrared/],
+  ["What is 23 × 17?", /391/],
+  ["12 \/ 0", /undefined/],
+]) {
+  const reply = await localChat(query, [], signal);
+  assert.match(reply.answer, expected);
+  assert.deepEqual(reply.inputs, []);
+}
+assert.equal(
+  history(Array(5).fill({ question: "hi", data: { answer: "Hello!" } })).length,
+  4,
+);
 assert.equal(requestTask("Has green cover decreased?"), "green_change");
 
 // Synthetic opaque RGBA rasters with complementary masks. Exercise the exported
@@ -64,7 +90,9 @@ globalThis.document = {
     };
   },
 };
-for (const task of Object.keys(modes).filter((t) => t !== "auto")) {
+for (const task of Object.keys(modes).filter(
+  (t) => t !== "auto" && t !== "chat",
+)) {
   const body = new FormData();
   body.set("task", task);
   for (let i = 1; i <= modes[task][3]; i++) {
@@ -76,7 +104,13 @@ for (const task of Object.keys(modes).filter((t) => t !== "auto")) {
   }
   const result = await localPost("ask", body);
   assert.equal(result.status, "completed");
-  if (task === "scene") assert.equal(result.rankings.length, 3);
+  if (task === "scene") {
+    assert.equal(result.rankings.length, 3);
+    assert.ok(
+      result.answer.length > 100 && !result.answer.includes("undefined"),
+    );
+  }
+  if (task === "green") assert.match(result.answer, /upper left/);
   if (task === "green_change") {
     assert.equal(result.metrics.Gained, "50.00%");
     assert.equal(result.metrics.Lost, "50.00%");

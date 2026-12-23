@@ -6,13 +6,28 @@ Start with **Scene matches** for a broad view. For a smaller feature, select **F
 
 | Question | Method | What to check |
 | --- | --- | --- |
-| Which scene types fit this image? | Scene matches ranks 45 aerial labels with RemoteCLIP. Select a square in the local grid to inspect it while the original is attached. | A forced ranking can fit the wrong class. The yellow outline marks the strongest local view agreeing with the leading label. |
+| Which scene types fit this image? | Scene matches ranks 45 aerial labels with a CLIP encoder fine-tuned for RESISC45. Select a square in the local grid to inspect it while the original is attached. | A forced ranking can fit the wrong class. The yellow outline marks the strongest local view agreeing with the leading label. |
 | Where is the bridge? | Locate features searches CLIP patches and reports a row and column from the top left. | A close match can be a road or shadow. A highlight alone cannot establish presence. |
 | Has forest cover changed? | In Auto, two aligned optical views and one supported subject enable a RemoteCLIP similarity map. | Orange indicates increasing similarity, blue decreasing similarity. A change in cosine similarity has no direct conversion to hectares. |
 | How has green cover changed? | A deterministic RGB measurement compares two aligned optical images. | Mint marks new green pixels and pink marks losses. A zero net change can hide a large change in location. |
 | Is there a building beside the river? | Auto preserves qualifiers for the visual question model. With a local Qwen checkpoint enabled, it can give a longer explanation. | Inspect the original. Language models can give confident errors on small objects, counts or spatial relationships. |
 
-The phone edition loads a compact EuroSAT classifier and runs measurements in the browser. It supports PNG and JPEG. The FastAPI edition provides the larger models, GeoTIFF support and open-ended questions. Uploaded files go to that server for preview and analysis. Both editions can save reports in the current browser. Disable history or clear local reports in Settings on shared devices.
+The public phone edition loads a compact EuroSAT classifier and runs measurements in the browser. It supports PNG and JPEG. The FastAPI edition provides the larger models, GeoTIFF support and open-ended questions. Uploaded files go to that server for preview and analysis. Both editions can save reports in the current browser. Disable history or clear local reports in Settings on shared devices.
+
+### Text and follow-ups
+
+Type a message with no image attached, or select **Chat** to keep an image attached while discussing the previous report. The conversation uses at most four previous question and answer pairs. Only text is included in chat requests. Choose an image tool to inspect the pixels again. Exports preserve the unexpanded BLIP prediction in `short_answer`. The longer explanation describes the prediction, its scope and how to check it. An interval stays an interval. A count is an estimate without individual object locations.
+
+Greetings, short science explanations and basic two-integer arithmetic work without a language model. Open-ended chat uses [Qwen3-0.6B Q4_K_M](https://huggingface.co/unsloth/Qwen3-0.6B-GGUF) with a 4,096-token context. The browser fetches the 397 MB model from Hugging Face on demand and caches it where permitted. Generation runs in a WebAssembly worker. Low-memory devices can struggle, and private browsing or storage eviction may require a fresh download. The model has no live search. It can introduce factual errors, even when explaining an earlier answer. Verify important claims.
+
+Install the CPU chat dependencies on FastAPI separately. The first open-ended request downloads the same pinned checkpoint to the server. Each request supplies its own history. The server keeps the model in memory and does not maintain a conversation database.
+
+```bash
+python -m pip install -r requirements-chat.txt --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu
+curl -fsS http://localhost:4000/api/ask -F task=chat -F 'query=Give me an example' \
+  -F 'history=[{"question":"What is a satellite?","answer":"An object orbiting another body."}]'
+CHAT_MODEL=1 python scripts/check_chat.py
+```
 
 ### Server requests
 
@@ -24,10 +39,10 @@ curl -fsS http://localhost:4000/api/ask \
   -F 'region=[0.1,0.1,0.9,0.9]' -F task=scene -F 'query=Airport overview'
 ```
 
-The first RemoteCLIP request downloads a pinned safetensors checkpoint. For an offline demo, prepare the cache on the same machine with the model dependencies installed.
+The first scene request downloads the [fine-tuned vision encoder](https://huggingface.co/tanganke/clip-vit-base-patch32_resisc45) and the base OpenAI CLIP processor and projection. Targeted changes use RemoteCLIP. A cached RemoteCLIP model can also supply scene matches if loading the tuned encoder fails, in which case the report identifies the fallback. For an offline demo, prepare the cache on the same machine with the model dependencies installed.
 
 ```bash
-python -c 'from agent.tools import remote; remote.vocabulary()'
+python -c 'from agent.tools import landuse, remote; landuse.load(); remote.vocabulary()'
 ```
 
 The service reuses the loaded network and text embeddings. An input smaller than 32 pixels along either edge after thumbnailing, or nearly constant in luminance, skips scene classification. Nine overlapping local crops are computed when both dimensions reach 144 pixels. The whole-scene label can differ from every local winner. That case and a top-two score gap below 0.01 are flagged as inconclusive. The gap is a heuristic, and overlapping tile counts cannot estimate area.
@@ -38,7 +53,7 @@ For a simple paired query, the supported subjects are buildings, forest, water, 
 
 Place the full **Qwen/Qwen3-VL-4B-Instruct** processor, tokenizer, configuration and safetensors files in `models/qwen3-vl-4b-instruct/`. Use a trusted local snapshot and start the server with `TERRAVISE_QWEN=1`. The code disables remote model code and downloads for this path. A 4B model needs considerable memory, roughly 8 GB for half-precision weights alone or 16 GB for CPU float32, plus runtime buffers and other loaded models.
 
-With the opt-in enabled, this model answers VQA requests and automatic captioning or paired change requests. Explicit measurements and Scene matches keep their own tools. The health endpoint reports configuration. Model loading happens on first use. No Qwen accuracy result is claimed here. The default BLIP path can also add a separately identified RemoteCLIP ranking to general overview questions when its weights are cached.
+With the opt-in enabled, this model answers VQA requests and automatic captioning or paired change requests. Explicit measurements and Scene matches keep their own tools. The health endpoint reports configuration. Model loading happens on first use. No Qwen accuracy result is claimed here. The default BLIP path can also add a separately identified scene ranking to general overview questions when its weights are cached.
 
 ## Reproducing the measurements
 
@@ -50,13 +65,32 @@ Download the validation Parquet shard from [timm/resisc45](https://huggingface.c
 python scripts/evaluate_scenes.py datasets/resisc.parquet --per-class 20
 OMP_NUM_THREADS=2 python scripts/train_mobile.py datasets/eurosat --epochs 24
 python scripts/check_mobile_model.py datasets/eurosat
+npm ci --prefix preview --ignore-scripts
 python scripts/build_mobile.py dist datasets/eurosat
 node scripts/check_device.mjs dist
 ```
 
-The build expects a new or empty output directory. Use Node 22.12 or later for the checks. The builder only packages the browser source, public samples, attribution files, and the exported classifier. Static hosting must serve ES modules and binary files. No API key or Python server is needed for that edition.
+The build expects a new or empty output directory. Use Node 22.12 or later for the checks. The builder packages browser source, the wllama runtime, public samples, attribution files and the exported image classifier. Static hosting must serve ES modules and binary files. No API key or Python server is needed for that edition.
 
-### Scene retrieval
+### Server scene classification
+
+On the [complete test split](../evaluation/resisc_test.json) of [tanganke/resisc45](https://huggingface.co/datasets/tanganke/resisc45), the fine-tuned classifier correctly labeled **5,994 of 6,300** images (95.14%). The correct class appeared among the first three for **6,263 of 6,300** (99.41%). This evaluates the first whole-image ranking, including inconclusive cases. It does not evaluate the grid, crops selected by users, object counts, change, visual questions or general chat. Class results vary. Wetland was correct on 109/140 examples (77.86%).
+
+The [direct comparison](../evaluation/tuned_scenes.json) uses an overlapping subset of this test split. Within each class we ordered images by the MD5 digest of the original bytes and selected the first 20. The old RemoteCLIP pipeline and the fine-tuned pipeline both saw these same 900 images.
+
+| Pipeline | First choice correct | Correct within three |
+| --- | --- | --- |
+| RemoteCLIP | 599/900 (66.56%) | 795/900 (88.33%) |
+| Fine-tuned CLIP | 856/900 (95.11%) | 898/900 (99.78%) |
+
+The [prompt ensemble and class names](https://github.com/tanganke/fusion_bench/blob/main/fusion_bench/tasks/clip_classification/resisc45.py) follow the model publisher’s 18 prompts per class. The encoder uses the standard OpenAI CLIP center crop. A rectangular view can omit objects at the edges. The split comes from the model publisher, so these results need independent geographic validation. Reproduce both tests with the model dependencies installed.
+
+```bash
+python scripts/check_scene_upgrade.py --per-class 20
+python scripts/check_scene_upgrade.py --full
+```
+
+### Earlier scene retrieval comparison on a different split
 
 [Paired results](../evaluation/scene_retrieval.json) use the same 45 labels, three text templates and padded square images for OpenAI CLIP ViT-B/32 and RemoteCLIP ViT-B/32. Within each validation class, images are ordered by the MD5 of the image ID and then by ID. The two models see exactly the same samples. The ranking test measures whole-image retrieval. It does not validate localization, change, free-form answers or the nine-crop heuristic. Overlap with model pretraining is unknown.
 

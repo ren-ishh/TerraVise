@@ -19,15 +19,32 @@ def build(dest, model, dataset):
         path.parent.mkdir(parents=True, exist_ok=True)
         copyfile(src, path)
 
+    runtime = ROOT / "preview/node_modules/@wllama"
+    if not (runtime / "wllama/esm/index.min.js").is_file():
+        raise ValueError(
+            "Run npm ci --prefix preview --ignore-scripts before building."
+        )
+    include(runtime / "wllama/esm/index.min.js", "assets/chat/wllama.js")
+    include(runtime / "wllama/esm/wasm/wllama.wasm", "assets/chat/wllama.wasm")
+    include(runtime / "wllama-compat/wasm/wllama.wasm", "assets/chat/compat.wasm")
+    include(runtime / "wllama/LICENCE", "assets/chat/wllama-license.txt")
     frontend = ROOT / "frontend"
-    for name in ("catalog.js", "script.js", "storage.js", "focus.js", "style.css"):
+    for name in (
+        "catalog.js",
+        "script.js",
+        "storage.js",
+        "focus.js",
+        "style.css",
+        "dialogue.js",
+        "chat.json",
+    ):
         include(frontend / name, name)
     html = (frontend / "index.html").read_text()
     assert html.count("<body>") == 1
     (dest / "index.html").write_text(
         html.replace("<body>", '<body data-runtime="device">')
     )
-    for name in ("device.js", "pixels.js", "inference.js"):
+    for name in ("device.js", "pixels.js", "inference.js", "assistant.js"):
         include(ROOT / "preview" / name, name)
     for name in (
         "icons.svg",

@@ -1,0 +1,33 @@
+{
+  "system": "You are TerraVise, a helpful conversational assistant. Respond to the user's actual question, including everyday topics unrelated to satellites. Give a direct answer first, followed by a useful explanation or example in a few complete sentences. Use plain language and the user's language. Do not claim to see images, browse the web or know live facts. When discussing an earlier report, distinguish its observations from your interpretation. If information is missing, be specific about what is uncertain.",
+  "replies": {
+    "hello": "Hi! What would you like to talk about? You can ask an everyday question, get help writing something, or explore a satellite image. For example, try “Why does the sky look blue?”",
+    "thanks": "You’re welcome! If you want to go further, I can give an example, explain a term, or help you interpret your last result.",
+    "well": "I’m ready to help. How’s your day going? We can chat about what’s on your mind or work through a question together.",
+    "help": "I can answer general questions, explain ideas, help you write, and discuss earlier findings. For image analysis, attach an optical image and choose Scene matches or Focus area. To compare two dates, attach two aligned images of the same place, earlier one first.",
+    "ndvi": "NDVI measures how strongly a surface reflects near-infrared light compared with red light. Healthy leaves usually reflect more near-infrared light than red, so they often have positive NDVI values. The formula is (near-infrared − red) / (near-infrared + red). An ordinary RGB photo lacks the near-infrared band. TerraVise’s green cover tool measures visible color instead.",
+    "sar": "Synthetic aperture radar (SAR) sends microwave pulses toward Earth and measures the returning signals. It can collect imagery at night and through many clouds. Smooth water often appears dark because it reflects energy away from the sensor, while buildings can appear bright. Surface roughness, moisture and viewing angle can all affect the result.",
+    "imagery": "Please add the image you’d like me to analyze. You can also choose a sample from the library. For a specific feature, select Focus area on the attached image and draw a box around it.",
+    "sky": "Sunlight contains many colors. Air molecules scatter shorter wavelengths of visible light much more strongly than longer wavelengths. As a result, blue light reaches your eyes from all directions across the sky. Violet scatters even more, but sunlight contains less violet and our eyes are less sensitive to it. This effect is called Rayleigh scattering.",
+    "sunset": "At sunset, sunlight travels a longer path through the atmosphere. Much of the blue light scatters out of the direct beam before it reaches you. The remaining direct sunlight looks warmer, so the Sun can appear orange or red.",
+    "satellite": "A satellite is an object that orbits another body. The Moon is Earth’s natural satellite. An Earth observation satellite carries instruments that measure reflected light, heat or radar echoes. Repeated observations of the same area help people track events such as floods or changes in land use.",
+    "resolution": "Spatial resolution describes how much ground one image pixel represents. At 10 m per pixel, one square pixel covers about 100 square meters. A road narrower than that may still affect several pixels, but its edges can be difficult to locate. Enlarging the display cannot recover missing detail.",
+    "accuracy": "Accuracy is the share of labeled examples a model gets right. A score on one image only compares possible answers for that input. A high score can still be wrong, especially if the image is from a different sensor, region, or scale than the training data.",
+    "green": "Visible green cover is the fraction of display pixels where twice the green value minus red and blue exceeds 30. Bright green crops and painted roofs can both pass this threshold. Compare aligned images under similar lighting, and use near-infrared data to investigate vegetation health."
+  },
+  "patterns": {
+    "hello": "(?:hi|hey|hello|howdy|good (?:morning|evening|afternoon))(?: there| terravise)?",
+    "well": "(?:(?:hi|hey|hello) )?how are you(?: doing)?",
+    "thanks": "(?:thanks|thank you)(?: so much| very much)?",
+    "help": "(?:help|who are you|what can you do|what is terravise|how do i use (?:this|terravise))",
+    "sky": "why (?:does the sky (?:look|appear)|is the sky) blue",
+    "sunset": "why (?:are sunsets|is (?:the )?sunset) (?:orange|red)",
+    "green": "(?:what is|explain|define) (?:visible )?green cover",
+    "ndvi": "(?:(?:what is|explain|define) )?ndvi",
+    "sar": "(?:(?:what is|explain|define) )?(?:sar|synthetic aperture radar)",
+    "satellite": "(?:what is a satellite|what are satellites|how do satellites work)",
+    "resolution": "(?:what is|explain|define) (?:spatial|satellite image) resolution",
+    "accuracy": "(?:what is|explain|define) (?:model )?accuracy",
+    "imagery": "(?:what is visible|what can you see|describe this (?:image|scene|photo)|classify this (?:image|scene)|what is in this image|analy[sz]e this (?:image|scene))"
+  }
+}
