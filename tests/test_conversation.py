@@ -80,3 +80,19 @@ def test_real_chat():
     data = ask("Explain how to write a friendly thank you card.").json()
     assert data["model_used"] == conversation.MODEL
     assert len(data["answer"].split()) > 10
+
+
+def test_plain_language_followup_keeps_science_context():
+    history = [
+        {
+            "question": "Why is the sky blue?",
+            "answer": conversation.quick_reply("Why is the sky blue?"),
+        }
+    ]
+    data = ask("Explain that to a child.", history=json.dumps(history)).json()
+    assert "more strongly than red" in data["answer"]
+    assert data["model_used"] == "TerraVise guide"
+    assert (
+        conversation.quick_reply("Explain that to a child.", "Unrelated response")
+        is None
+    )

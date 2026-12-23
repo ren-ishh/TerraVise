@@ -517,7 +517,11 @@ function quickTools(){
     </div>`
 }
 function isChat() {
-  return mode === "chat" || (mode === "auto" && (!attachments.length || !!quickReply(question) && !/this (image|scene|photo)|what is visible|what can you see/i.test(question)));
+  if (mode !== "auto") return mode === "chat";
+  if (!attachments.length) return true;
+  if (turns.length && /^(?:please )?(?:tell me more|explain (?:this|that|it|the result|the answer)(?: in (?:more detail|simple terms|simple words))?|what does (?:this|that|it) mean|why|summari[sz]e (?:that|the report))[.!?]*$/i.test(question.trim())) return true;
+  return !!quickReply(question,turns.at(-1)?.data.answer) &&
+    !/this (image|scene|photo)|what is visible|what can you see/i.test(question);
 }
 function composer() {
   const [name, glyph, desc, count] = modes[mode];

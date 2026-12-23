@@ -25,6 +25,8 @@ for (const scene of scenes) {
 }
 assert.equal(requestTask("How many cars are there?"), null);
 assert.equal(requestTask("What is this?"), "scene");
+assert.equal(requestTask("Is this a residential area?"), "scene");
+assert.equal(requestTask("Is there a forest near this river?"), null);
 for (const file of [
   "assistant.js",
   "assets/chat/wllama.js",
@@ -36,6 +38,13 @@ for (const file of [
 globalThis.fetch = async (url) => new Response(readFileSync(url));
 const { localChat, history } = await import(asset("dialogue.js"));
 const signal = new AbortController().signal;
+const science = await localChat("Why is the sky blue?", [], signal);
+const simple = await localChat(
+  "Explain that to a child.",
+  [{ question: "Why is the sky blue?", data: science }],
+  signal,
+);
+assert.match(simple.answer, /more strongly than red/);
 for (const [query, expected] of [
   ["Hello!", /Hi/],
   ["What is NDVI?", /near-infrared/],
@@ -106,6 +115,10 @@ for (const task of Object.keys(modes).filter(
   assert.equal(result.status, "completed");
   if (task === "scene") {
     assert.equal(result.rankings.length, 3);
+    body.set("task", "auto");
+    body.set("query", "Is this a forest?");
+    const check = await localPost("ask", body);
+    assert.match(check.answer, /forest ranked (?:[1-9]|10) out of 10/);
     assert.ok(
       result.answer.length > 100 && !result.answer.includes("undefined"),
     );

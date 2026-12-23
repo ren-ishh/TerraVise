@@ -30,7 +30,7 @@ with sync_playwright() as p:
         assert "Hi" in submit("Hello!", 1)
         assert "Rayleigh" in submit("Why is the sky blue?", 2)
         if os.getenv("CHAT_MODEL") and width == 390:
-            reply = submit("Explain that to a child.", 3)
+            reply = submit("Write a short poem about those colors.", 3)
             print(reply[:300])
             assert len(reply.split()) > 6
             with page.expect_download() as dl:

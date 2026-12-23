@@ -34,6 +34,18 @@ TARGETS = {
 }
 
 
+def scene_subject(query):
+    """Only whole-scene questions qualify. Preserve spatial and presence qualifiers."""
+    match = re.fullmatch(
+        r"is (?:this|the) (?:(?:image|scene|area|view) )?(?:mostly |mainly )?(?:an? )?([a-z ]+?)[?.!]*",
+        query.lower().strip(),
+    )
+    if not match:
+        return None
+    label = match[1]
+    return label if label in remote.LABELS else None
+
+
 def is_overview(query, route):
     if route.task == "captioning" and route.method in {
         "keyword-fallback",
@@ -105,7 +117,7 @@ def ranks(scores):
     ]
 
 
-def scene_report(image, *, download=False):
+def scene_report(image, *, download=False, subject=None):
     image.thumbnail((1280, 1280))
     if min(image.size) < 32 or np.asarray(image.convert("L")).std() < 1:
         return {
@@ -141,6 +153,14 @@ def scene_report(image, *, download=False):
         if weak
         else f"The closest scene match is {label}. The next two matches are {choices[1]['label']} and {choices[2]['label']}."
     )
+    if subject:
+        order = np.argsort(-scores[0]).tolist()
+        rank = order.index(remote.LABELS.index(subject)) + 1
+        answer = (
+            f"For the whole image, {subject} ranked {rank} out of {len(order)}. "
+            + answer
+            + " A scene ranking cannot confirm or rule out a smaller feature."
+        )
     evidence = image.copy()
     regions = []
     if detailed:

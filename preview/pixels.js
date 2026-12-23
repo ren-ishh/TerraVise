@@ -50,7 +50,18 @@ export function resized(a, w, h) {
   return ctx.getImageData(0, 0, w, h);
 }
 
+export function sceneSubject(query) {
+  const match = query
+    .trim()
+    .toLowerCase()
+    .match(
+      /^is (?:this|the) (?:(?:image|scene|area|view) )?(?:mostly |mainly )?(?:an? )?(annual crops|forest|herbaceous vegetation|highway|industrial|pasture|permanent crops|residential|river|sea or lake)(?: area)?[?.!]*$/,
+    );
+  return match?.[1];
+}
+
 export function requestTask(query) {
+  if (sceneSubject(query)) return "scene";
   if (/green (cover|excess|pixels)|excess green|greenness/i.test(query))
     return /\b(change[ds]?|gain(ed)?|loss|lost|increase[ds]?|decrease[ds]?|compare|before|after|between|over time|difference)\b/i.test(
       query,

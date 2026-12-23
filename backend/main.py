@@ -328,9 +328,7 @@ async def ask(
     t0 = perf_counter()
     query = query.strip()
     if not query:
-        return JSONResponse(
-            {"error": "Enter a question or message."}, status_code=400
-        )
+        return JSONResponse({"error": "Enter a question or message."}, status_code=400)
 
     if len(query) > MAX_QUERY_CHARS:
         return JSONResponse(
@@ -452,7 +450,13 @@ def analyze(task, query, uploads, modalities, t0, box=None):
             return JSONResponse({"error": "File exceeds 25 MiB."}, status_code=413)
         contents.append(content)
         files.append(NamedBytesIO(content, upload.filename or "image"))
-    route = route_query(query) if task == "auto" else Route(task, 1.0, {}, "manual")
+    subject = (
+        scenes.scene_subject(query) if task == "auto" and len(files) == 1 else None
+    )
+    if subject:
+        route = Route("scene", 1.0, {"scene": 1.0}, "explicit-specialist")
+    else:
+        route = route_query(query) if task == "auto" else Route(task, 1.0, {}, "manual")
     # Prefer the domain classifier for broad scene requests when its dependencies
     # are present. Explicit tool selection and specific VQA prompts take priority.
     if (
@@ -492,8 +496,9 @@ def analyze(task, query, uploads, modalities, t0, box=None):
             model_used = METHODS[route.task]
         elif route.task == "scene":
             result = scenes.scene_report(
-                load_rgb(contents[0], files[0].name), download=True
+                load_rgb(contents[0], files[0].name), download=True, subject=subject
             )
+            target = subject
             model_used = result.get("scene_model")
             if result.get("scene_fallback"):
                 warnings.append(

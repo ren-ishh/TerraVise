@@ -29,5 +29,16 @@
     "resolution": "(?:what is|explain|define) (?:spatial|satellite image) resolution",
     "accuracy": "(?:what is|explain|define) (?:model )?accuracy",
     "imagery": "(?:what is visible|what can you see|describe this (?:image|scene|photo)|classify this (?:image|scene)|what is in this image|analy[sz]e this (?:image|scene))"
+  },
+  "simplify": "(?:(?:can|could) you )?(?:simplify (?:this|that|it)|explain (?:that|this|it)(?: more simply| in simple (?:words|terms)| to a (?:child|kid)| like im (?:5|five))|make (?:that|this|it) simpler)",
+  "simple": {
+    "sky": "Sunlight looks white, but it contains many colors. Tiny molecules in the air scatter blue light more strongly than red light. That scattered blue light reaches your eyes from all over the sky, so the sky looks blue.",
+    "sunset": "When the Sun is low, its light travels through more air. Most of the blue light scatters away on the way to you. More orange and red light reaches you directly.",
+    "ndvi": "Think of a satellite taking two pictures of the same leaf. One records red light, and the other records near-infrared light that people can’t see. A healthy green leaf usually reflects much more near-infrared than red. NDVI compares the two measurements to help us spot plants.",
+    "sar": "Imagine calling out and hearing an echo. Radar sends radio waves and listens for echoes from the ground. A satellite combines many echoes as it moves to build an image, even in the dark.",
+    "resolution": "Imagine covering a field with a grid. Each little square becomes one pixel in the picture. Smaller squares can show finer details. Zooming in on a blurry picture only makes the same squares look bigger.",
+    "satellite": "A satellite is something that travels around another object in space. The Moon travels around Earth. We also build satellites with cameras to see how places on Earth change.",
+    "accuracy": "Imagine a quiz with 100 pictures. If a model labels 95 correctly, it scored 95% on that quiz. We still need to check its answers on new pictures.",
+    "green": "TerraVise counts the pixels that look much greener than the other colors. Grass can count, and so can a green roof. This tells us about color but can’t tell us whether plants are healthy."
   }
 }

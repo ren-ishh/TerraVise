@@ -1,7 +1,7 @@
 const config = await fetch(new URL("./chat.json", import.meta.url)).then((r) =>
   r.json(),
 );
-export function quickReply(query) {
+export function quickReply(query, previous) {
   const math = query
     .trim()
     .match(
@@ -30,6 +30,11 @@ export function quickReply(query) {
     .toLowerCase()
     .replace(/[^a-z0-9 ]/g, "")
     .trim();
+  if (previous && new RegExp("^(?:" + config.simplify + ")$").test(clean)) {
+    for (const [key, simple] of Object.entries(config.simple)) {
+      if (previous === config.replies[key]) return simple;
+    }
+  }
   for (const [key, pattern] of Object.entries(config.patterns)) {
     if (new RegExp("^(?:" + pattern + ")$").test(clean))
       return config.replies[key];
@@ -37,17 +42,15 @@ export function quickReply(query) {
 }
 
 export function history(turns) {
-  return turns
-    .slice(-4)
-    .map((t) => ({
-      question: t.question.slice(0, 1200),
-      answer: t.data.answer.slice(0, 1200),
-    }));
+  return turns.slice(-4).map((t) => ({
+    question: t.question.slice(0, 1200),
+    answer: t.data.answer.slice(0, 1200),
+  }));
 }
 
 export async function localChat(query, turns, signal, update) {
   const start = performance.now();
-  let answer = quickReply(query),
+  let answer = quickReply(query, turns.at(-1)?.data.answer),
     model = "TerraVise guide",
     revision;
   if (!answer) {

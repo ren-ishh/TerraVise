@@ -16,6 +16,8 @@ The public phone edition loads a compact EuroSAT classifier and runs measurement
 
 ### Text and follow-ups
 
+With one image attached, ask “Is this a forest?” to see where forest ranks among the available scene classes. The question concerns the overall scene. A small patch of trees may still be present when the leading label is river. Select a smaller area to check.
+
 Type a message with no image attached, or select **Chat** to keep an image attached while discussing the previous report. The conversation uses at most four previous question and answer pairs. Only text is included in chat requests. Choose an image tool to inspect the pixels again. Exports preserve the unexpanded BLIP prediction in `short_answer`. The longer explanation describes the prediction, its scope and how to check it. An interval stays an interval. A count is an estimate without individual object locations.
 
 Greetings, short science explanations and basic two-integer arithmetic work without a language model. Open-ended chat uses [Qwen3-0.6B Q4_K_M](https://huggingface.co/unsloth/Qwen3-0.6B-GGUF) with a 4,096-token context. The browser fetches the 397 MB model from Hugging Face on demand and caches it where permitted. Generation runs in a WebAssembly worker. Low-memory devices can struggle, and private browsing or storage eviction may require a fresh download. The model has no live search. It can introduce factual errors, even when explaining an earlier answer. Verify important claims.

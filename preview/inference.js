@@ -89,13 +89,18 @@ const cues = {
   "Sea or lake":
     "Look for broad, smooth water and a consistent shoreline. A wider view can help distinguish open sea from an inland lake.",
 };
-export async function classify(tile) {
+export async function classify(tile, subject) {
   if (!model)
     model = init().catch((e) => {
       model = null;
       throw e;
     });
-  const rankings = predict(tile, ...(await model)).slice(0, 3);
+  const scores = predict(tile, ...(await model));
+  const rankings = scores.slice(0, 3);
+  const rank = scores.findIndex((r) => r.label.toLowerCase() === subject) + 1;
+  const context = rank
+    ? `For the whole image, ${subject} ranked ${rank} out of ${scores.length}. This comparison cannot confirm or rule out a smaller feature. `
+    : "";
   const [first, second] = rankings;
   const close = first.score - second.score < 0.2 || first.score < 0.55;
   return {
@@ -103,6 +108,7 @@ export async function classify(tile) {
     ranking_label: "Model score",
     answer_status: close ? "uncertain" : "candidate",
     answer:
+      context +
       (close
         ? `The model cannot clearly distinguish ${first.label.toLowerCase()} from ${second.label.toLowerCase()}.`
         : `The closest of the ten land-use classes is ${first.label.toLowerCase()}. The next closest match is ${second.label.toLowerCase()}.`) +

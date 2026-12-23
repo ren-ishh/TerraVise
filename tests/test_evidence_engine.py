@@ -227,3 +227,19 @@ def test_local_reasoning_generation_contract(monkeypatch):
     report = reasoning.answer(images, "Did the surface change?")
     assert report["answer"] == "Model response"
     assert report["confidence"] is None
+
+
+def test_specific_scene_question(monkeypatch):
+    assert scenes.scene_subject("Is this mostly a forest?") == "forest"
+    assert scenes.scene_subject("Is there a forest?") is None
+    assert scenes.scene_subject("Is this a forest near the lake?") is None
+    assert scenes.scene_subject("Is this urban or rural?") is None
+    scores = np.zeros((10, len(remote.LABELS)))
+    scores[:, remote.LABELS.index("river")] = 0.24
+    scores[:, remote.LABELS.index("forest")] = 0.22
+    monkeypatch.setattr(landuse, "scores", lambda images: scores)
+    data = ask("Is this a forest?", png()).json()
+    assert data["trace"]["target"] == "forest"
+    assert data["trace"]["model_revision"] == landuse.REVISION
+    assert "forest ranked 2 out of 45" in data["answer"]
+    assert "river" in data["answer"]

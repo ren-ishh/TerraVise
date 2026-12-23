@@ -1,6 +1,12 @@
 import { classify } from "./inference.js";
 import { modes, scenes } from "./catalog.js";
-import { raster, resized, measure, requestTask } from "./pixels.js";
+import {
+  raster,
+  resized,
+  measure,
+  requestTask,
+  sceneSubject,
+} from "./pixels.js";
 
 // This distribution has no server requests. Only model files and public sample
 // scenes are fetched. User images stay in the current browser.
@@ -79,7 +85,10 @@ export async function localPost(path, body, signal) {
     );
     if (contrast < 2)
       throw Error("Too little detail to classify. Try another scene.");
-    report = await classify(rgb);
+    report = await classify(
+      rgb,
+      mode === "auto" ? sceneSubject(query) : undefined,
+    );
     if (a.width !== 64 || a.height !== 64) {
       warnings.push(
         "This view was resized for the classifier. Check that it covers roughly 640 m on each side.",

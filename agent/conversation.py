@@ -44,7 +44,7 @@ def context(raw):
     return items
 
 
-def quick_reply(query):
+def quick_reply(query, previous=None):
     math = re.fullmatch(
         r"(?:(?:what is|calculate|solve)\s+)?(-?[0-9]{1,7})\s*([+*×÷/−-])\s*(-?[0-9]{1,7})[?=]?",
         query.strip(),
@@ -70,6 +70,10 @@ def quick_reply(query):
         )
         return f"The {desc} is {value}. That’s the result of evaluating {a} {op} ({b})."
     key = re.sub(r"[^a-z0-9 ]", "", query.lower()).strip()
+    if previous and re.fullmatch(CONFIG["simplify"], key):
+        for label, simple in CONFIG["simple"].items():
+            if previous == CONFIG["replies"][label]:
+                return simple
     for label, pattern in CONFIG["patterns"].items():
         if re.fullmatch(pattern, key):
             return CONFIG["replies"][label]
@@ -93,7 +97,7 @@ def _turn(role, text):
 
 
 def reply(query, history):
-    quick = quick_reply(query)
+    quick = quick_reply(query, history[-1]["answer"] if history else None)
     if quick:
         return quick, "TerraVise guide"
     model = load()
