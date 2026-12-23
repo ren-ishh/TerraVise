@@ -10,9 +10,9 @@
     <title>TerraVise · Earth observation</title>
     <meta name="description" content="Compare satellite scenes, measure imagery, and ask evidence-based questions." />
     <link rel="icon" href="assets/mark.svg" />
-    <link rel="stylesheet" href="style.css?v=20261222c" />
+    <link rel="stylesheet" href="style.css?v=20261223k" />
     <link rel="preload" href="assets/orbit.webp" as="image" />
-    <script type="module" src="script.js?v=20261222c"></script>
+    <script type="module" src="script.js?v=20261223i"></script>
   </head>
   <body>
     <div id="sky"></div>
@@ -39,5 +39,54 @@
     <nav id="mobile-nav" aria-label="Quick navigation"></nav>
     <dialog id="dialog"></dialog>
     <div id="toast" role="status" aria-live="polite"></div>
+    <svg
+      aria-hidden="true"
+      width="0"
+      height="0"
+      style="position: absolute; width: 0; height: 0; overflow: hidden"
+    >
+      <defs>
+        <filter
+          id="liquid-glass-refract"
+          x="-8%"
+          y="-8%"
+          width="116%"
+          height="116%"
+          color-interpolation-filters="sRGB"
+        >
+          <feTurbulence
+            type="fractalNoise"
+            baseFrequency="0.018 0.032"
+            numOctaves="2"
+            seed="7"
+            result="noise"
+          />
+          <feDisplacementMap
+            in="SourceGraphic"
+            in2="noise"
+            scale="3"
+            xChannelSelector="R"
+            yChannelSelector="G"
+          />
+        </filter>
+        <filter
+          id="tv-sidebar-goo"
+          x="-12%"
+          y="-12%"
+          width="124%"
+          height="124%"
+          color-interpolation-filters="sRGB"
+        >
+          <feGaussianBlur in="SourceGraphic" stdDeviation="9" result="blur" />
+          <feColorMatrix
+            in="blur"
+            mode="matrix"
+            values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 20 -9"
+            result="goo"
+          />
+          <feComposite in="SourceGraphic" in2="goo" operator="atop" />
+        </filter>
+      </defs>
+    </svg>
   </body>
 </html>

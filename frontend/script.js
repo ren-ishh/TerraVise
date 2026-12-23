@@ -40,11 +40,27 @@ let events = read("events", []),
   error = "",
   timer,
   request,
-  comparePosition = 50;
+  comparePosition = 50,
+  lastNavRect = null,
+  navAnimations = [],
+  optionRects = new WeakMap();
 const content = $("#content"),
   dialog = $("#dialog"),
   mobile = matchMedia("(max-width: 820px)");
+const reducedMotion = () =>
+  profile.reduced || matchMedia("(prefers-reduced-motion: reduce)").matches;
 
+function syncRailAccessibility() {
+  const rail = $("#rail");
+  const open = mobile.matches
+    ? document.body.classList.contains("menu")
+    : !document.body.classList.contains("collapsed");
+  rail.inert = !open;
+  if (open) rail.removeAttribute("aria-hidden");
+  else rail.setAttribute("aria-hidden", "true");
+  $("#collapse").setAttribute("aria-expanded", String(open));
+  return open;
+}
 function setDrawer(open, restoreFocus = false) {
   const wasOpen = document.body.classList.contains("menu");
   open = open && mobile.matches;
@@ -61,10 +77,12 @@ function setDrawer(open, restoreFocus = false) {
     rail.removeAttribute("aria-modal");
     rail.setAttribute("aria-label", "Sidebar");
   }
-  $("#collapse").setAttribute("aria-expanded",
-    String(mobile.matches ? open : !document.body.classList.contains("collapsed")));
-  if (open && !wasOpen) $("#drawer-close")?.focus();
   if (!open && wasOpen && restoreFocus) $("#collapse").focus();
+  syncRailAccessibility();
+  if (open && !wasOpen) {
+    positionNavIndicator({ animate: false });
+    $("#drawer-close")?.focus();
+  }
 }
 
 function toast(message) {
@@ -94,12 +112,269 @@ function modal(title, html, cls = "") {
   dialog.setAttribute("aria-label", title);
   if (!dialog.open) dialog.showModal();
 }
-function nav() {
+function measureNavTarget() {
+  const rail = $("#rail");
+  const active = rail?.querySelector(
+    'nav a[aria-current="page"], .foot a[aria-current="page"]',
+  );
+  if (!rail || !active) return null;
+  const railRect = rail.getBoundingClientRect();
+  const linkRect = active.getBoundingClientRect();
+  if (!railRect.width || !linkRect.width || !linkRect.height) return null;
+  return {
+    x: Math.round((linkRect.left - railRect.left + rail.scrollLeft) * 100) / 100,
+    y: Math.round((linkRect.top - railRect.top + rail.scrollTop) * 100) / 100,
+    w: Math.round(linkRect.width * 100) / 100,
+    h: Math.round(linkRect.height * 100) / 100,
+  };
+}
+function applyNavRect(indicator, rect) {
+  indicator.style.width = rect.w + "px";
+  indicator.style.height = rect.h + "px";
+  indicator.style.transform = `translate3d(${rect.x}px, ${rect.y}px, 0)`;
+}
+function stopNavAnimations() {
+  navAnimations.forEach((a) => a.cancel());
+  navAnimations = [];
+}
+function positionNavIndicator({ animate = false } = {}) {
+  const rail = $("#rail");
+  const indicator = rail?.querySelector(".nav-liquid-indicator");
+  const capsule = indicator?.querySelector(".nav-liquid-capsule");
+  const gooLayer = rail?.querySelector(".nav-liquid-goo-layer");
+  const originDroplet = gooLayer?.querySelector(".nav-liquid-origin");
+  const targetDroplet = gooLayer?.querySelector(".nav-liquid-target");
+  if (!indicator || !capsule) return;
+  stopNavAnimations();
+  const target = measureNavTarget();
+  if (!target) {
+    indicator.style.opacity = "0";
+    if (gooLayer) gooLayer.style.opacity = "0";
+    return;
+  }
+  indicator.style.opacity = "1";
+  applyNavRect(indicator, target);
+  if (gooLayer) gooLayer.style.opacity = "0";
+
+  const deltaY = lastNavRect ? target.y - lastNavRect.y : 0;
+  const deltaX = lastNavRect ? target.x - lastNavRect.x : 0;
+  const shouldAnimate =
+    animate &&
+    !reducedMotion() &&
+    lastNavRect &&
+    (Math.abs(deltaY) > 0.5 ||
+      Math.abs(deltaX) > 0.5 ||
+      Math.abs(target.h - lastNavRect.h) > 0.5);
+  if (!shouldAnimate || typeof indicator.animate !== "function") {
+    lastNavRect = target;
+    return;
+  }
+
+  const jumpSteps = Math.abs(deltaY) / Math.max(target.h, 1);
+  const duration = Math.round(Math.min(520, Math.max(440, 425 + jumpSteps * 18)));
+  const dir = deltaY >= 0 ? 1 : -1;
+  const stretchY = Math.min(1.24, 1.12 + jumpSteps * 0.025);
+  const taperX = Math.max(0.95, 0.975 - jumpSteps * 0.005);
+  const overshootY = dir * Math.min(5, Math.max(3, 2.8 + jumpSteps * 0.45));
+  const reboundY = -dir * Math.min(1.4, Math.max(0.5, 0.4 + jumpSteps * 0.18));
+
+  const startTransform = `translate3d(${lastNavRect.x}px, ${lastNavRect.y}px, 0)`;
+  const overTransform = `translate3d(${target.x}px, ${target.y + overshootY}px, 0)`;
+  const reboundTransform = `translate3d(${target.x}px, ${target.y + reboundY}px, 0)`;
+  const endTransform = `translate3d(${target.x}px, ${target.y}px, 0)`;
+
+  const glideAnim = indicator.animate(
+    [
+      {
+        transform: startTransform,
+        width: lastNavRect.w + "px",
+        height: lastNavRect.h + "px",
+        offset: 0,
+        easing: "cubic-bezier(0.22, 1, 0.36, 1)",
+      },
+      {
+        transform: overTransform,
+        width: target.w + "px",
+        height: target.h + "px",
+        offset: 0.58,
+        easing: "cubic-bezier(0.28, 1.15, 0.58, 1)",
+      },
+      {
+        transform: reboundTransform,
+        offset: 0.82,
+        easing: "cubic-bezier(0.25, 1, 0.5, 1)",
+      },
+      {
+        transform: endTransform,
+        width: target.w + "px",
+        height: target.h + "px",
+        offset: 1,
+      },
+    ],
+    { duration, fill: "none" },
+  );
+
+  const restShadow =
+    "inset 0 1px 0.5px rgba(255, 255, 255, 0.42), inset 1px 0 0 rgba(255, 255, 255, 0.2), inset 0 -1px 0 rgba(255, 255, 255, 0.08), inset -1px 0 0 rgba(255, 255, 255, 0.07), inset 0 0 16px rgba(255, 255, 255, 0.05), 0 8px 22px -6px rgba(0, 0, 0, 0.6)";
+  const pulseShadow =
+    "inset 0 1.5px 1px rgba(255, 255, 255, 0.68), inset 1px 0 0 rgba(255, 255, 255, 0.34), inset 0 -1px 0 rgba(255, 255, 255, 0.14), inset -1px 0 0 rgba(255, 255, 255, 0.12), inset 0 0 22px rgba(255, 255, 255, 0.11), 0 10px 24px -6px rgba(0, 0, 0, 0.64)";
+
+  const blobAnim = capsule.animate(
+    [
+      {
+        transform: "scale3d(1, 1, 1)",
+        boxShadow: restShadow,
+        offset: 0,
+        easing: "cubic-bezier(0.22, 1, 0.36, 1)",
+      },
+      {
+        transform: `scale3d(${taperX}, ${stretchY}, 1)`,
+        boxShadow: pulseShadow,
+        offset: 0.34,
+        easing: "cubic-bezier(0.32, 0.94, 0.6, 1)",
+      },
+      {
+        transform: "scale3d(1.03, 0.94, 1)",
+        boxShadow: pulseShadow,
+        offset: 0.64,
+        easing: "cubic-bezier(0.25, 1.15, 0.5, 1)",
+      },
+      {
+        transform: "scale3d(0.99, 1.02, 1)",
+        boxShadow: restShadow,
+        offset: 0.84,
+        easing: "cubic-bezier(0.25, 1, 0.5, 1)",
+      },
+      {
+        transform: "scale3d(1, 1, 1)",
+        boxShadow: restShadow,
+        offset: 1,
+      },
+    ],
+    { duration, fill: "none" },
+  );
+
+  navAnimations.push(glideAnim, blobAnim);
+
+  if (gooLayer && originDroplet && targetDroplet) {
+    gooLayer.style.height = Math.max(rail.scrollHeight, rail.clientHeight) + "px";
+    applyNavRect(originDroplet, lastNavRect);
+    applyNavRect(targetDroplet, target);
+    const pullY = lastNavRect.y + deltaY * 0.22;
+    const pullTransform = `translate3d(${lastNavRect.x + deltaX * 0.22}px, ${pullY}px, 0)`;
+    const bridgeOut = `translate3d(${lastNavRect.x + deltaX * 0.32}px, ${lastNavRect.y + deltaY * 0.32}px, 0)`;
+    const bridgePeak = jumpSteps > 1.5 ? 0.28 : 0.22;
+
+    navAnimations.push(
+      gooLayer.animate(
+        [
+          { opacity: 0, offset: 0 },
+          { opacity: 0.26, offset: 0.14 },
+          { opacity: 0.2, offset: 0.64 },
+          { opacity: 0, offset: 1 },
+        ],
+        { duration, fill: "none", easing: "ease-out" },
+      ),
+      originDroplet.animate(
+        [
+          {
+            transform: `${startTransform} scale3d(0.98, 0.98, 1)`,
+            opacity: 0.95,
+            offset: 0,
+            easing: "cubic-bezier(0.22, 1, 0.36, 1)",
+          },
+          {
+            transform: `${pullTransform} scale3d(0.84, 0.96, 1)`,
+            opacity: 0.92,
+            offset: bridgePeak,
+            easing: "cubic-bezier(0.4, 0, 0.2, 1)",
+          },
+          {
+            transform: `${endTransform} scale3d(0.55, 0.62, 1)`,
+            opacity: 0.45,
+            offset: 0.72,
+          },
+          {
+            transform: `${endTransform} scale3d(0.4, 0.4, 1)`,
+            opacity: 0,
+            offset: 1,
+          },
+        ],
+        { duration, fill: "none" },
+      ),
+      targetDroplet.animate(
+        [
+          {
+            transform: `${bridgeOut} scale3d(0.82, ${Math.min(1.18, 1.04 + jumpSteps * 0.025)}, 1)`,
+            width: target.w + "px",
+            height: target.h + "px",
+            offset: 0,
+            easing: "cubic-bezier(0.22, 1, 0.36, 1)",
+          },
+          {
+            transform: `${overTransform} scale3d(${taperX}, ${Math.min(1.22, stretchY)}, 1)`,
+            offset: 0.56,
+            easing: "cubic-bezier(0.28, 1.15, 0.58, 1)",
+          },
+          {
+            transform: `${endTransform} scale3d(1, 1, 1)`,
+            offset: 1,
+          },
+        ],
+        { duration, fill: "none" },
+      ),
+    );
+  }
+
+  const activeIcon = rail.querySelector(
+    'nav a[aria-current="page"] svg, .foot a[aria-current="page"] svg',
+  );
+  if (activeIcon) {
+    navAnimations.push(
+      activeIcon.animate(
+        [
+          { transform: "scale(0.96)", offset: 0 },
+          { transform: "scale(1.03)", offset: 0.45 },
+          { transform: "scale(1)", offset: 1 },
+        ],
+        {
+          duration: 280,
+          delay: 90,
+          easing: "cubic-bezier(0.22, 1.25, 0.36, 1)",
+          fill: "none",
+        },
+      ),
+    );
+  }
+  lastNavRect = target;
+}
+function nav(animate = false) {
+  const rail = $("#rail");
+  const existingPill = rail.querySelector(".nav-liquid-indicator");
+  if (existingPill && existingPill.style.opacity !== "0") {
+    const railRect = rail.getBoundingClientRect();
+    const pillRect = existingPill.getBoundingClientRect();
+    if (railRect.width && pillRect.width && pillRect.height) {
+      lastNavRect = {
+        x:
+          Math.round((pillRect.left - railRect.left + rail.scrollLeft) * 100) /
+          100,
+        y:
+          Math.round((pillRect.top - railRect.top + rail.scrollTop) * 100) /
+          100,
+        w: Math.round(pillRect.width * 100) / 100,
+        h: Math.round(pillRect.height * 100) / 100,
+      };
+    }
+  }
+  stopNavAnimations();
   const link = (key) =>
-    `<a href="#${key}" ${key === view ? 'aria-current="page"' : ""}>${icon(pages[key][1])}${pages[key][0]}</a>`;
+    `<a href="#${key}" ${key === view ? 'aria-current="page"' : ""}>${icon(pages[key][1])}<span>${pages[key][0]}</span></a>`;
   const name = esc(profile.name);
-  $("#rail").innerHTML =
-    `<a href="#analysis" class="brand"><img src="assets/mark.svg" alt="">TerraVise</a>
+  rail.innerHTML =
+    `<div class="nav-liquid-goo-layer" aria-hidden="true"><div class="nav-liquid-droplet nav-liquid-origin"></div><div class="nav-liquid-droplet nav-liquid-target"></div></div>
+ <div class="nav-liquid-indicator" aria-hidden="true"><div class="nav-liquid-capsule"></div></div>
+ <a href="#analysis" class="brand" aria-label="TerraVise"><img src="assets/mark.svg" alt=""><img class="brand-wordmark" src="assets/wordmark.svg" alt="TerraVise"></a>
  <button class="drawer-close" id="drawer-close" aria-label="Close menu">${icon("x")}</button>
  <button class="new" data-act="new">${icon("plus")}New analysis<kbd>⌘ K</kbd></button>
  <nav aria-label="Workspace navigation"><small>Workspace</small>${["analysis", "library", "compare", "analytics"].map(link).join("")}
@@ -116,6 +391,7 @@ function nav() {
   $("#page").textContent = pages[view][0];
   document.title = pages[view][0] + " · TerraVise";
   document.body.classList.toggle("reduced", profile.reduced);
+  positionNavIndicator({ animate });
 }
 function go(key) {
   dialog.close();
@@ -124,11 +400,12 @@ function go(key) {
 }
 function render() {
   const key = location.hash.slice(1);
+  const changed = view !== undefined;
   view = Object.hasOwn(pages, key) ? key : "analysis";
   document.body.dataset.view = view;
   setDrawer(false);
   dialog.close();
-  nav();
+  nav(changed);
   draw();
   window.scrollTo(0, 0);
 }
@@ -178,6 +455,11 @@ function draw() {
   }[view]();
   content.innerHTML = `<h1>${pages[view][0]}</h1>${body}`;
   if (view === "library") tiffCards();
+  const guideList = content.querySelector(".mode-list");
+  if (guideList) {
+    optionRects.delete(guideList);
+    positionOptionIndicator(guideList, { animate: false });
+  }
 }
 function card(s) {
   const i = scenes.indexOf(s);
@@ -397,7 +679,7 @@ function analytics() {
  <h2>Tool usage</h2>${Object.entries(counts)
    .map(
      ([task, count]) =>
-       `<p class="row">${modes[task][0]}<strong>${count}</strong></p><meter min="0" max="${n}" value="${count}"></meter>`,
+       `<p class="row">${modes[task][0]}<strong>${count}</strong></p><div class="tool-bar" data-tool="${esc(task)}" role="meter" aria-label="${esc(modes[task][0])}" aria-valuemin="0" aria-valuemax="${n}" aria-valuenow="${count}"><span class="tool-bar-fill" style="width:${((count / n) * 100).toFixed(2)}%"></span></div>`,
    )
    .join("")}
  <div class="actions">${btn("csv", "download", "Export metrics")}</div></div>`;
@@ -429,13 +711,60 @@ function settings() {
    .join("")}
  <div class="actions">${btn("health", "activity", "Check service")}${btn("clear", "trash-2", "Clear local reports")}</div></div>`;
 }
+function positionOptionIndicator(listEl, { animate = false } = {}) {
+  const indicator = listEl?.querySelector(".option-liquid-indicator");
+  const active = listEl?.querySelector('.option.selected, .option[aria-checked="true"]');
+  if (!indicator || !active) {
+    if (indicator) indicator.style.opacity = "0";
+    return;
+  }
+  const listRect = listEl.getBoundingClientRect();
+  const btnRect = active.getBoundingClientRect();
+  if (!listRect.width || !btnRect.width || !btnRect.height) return;
+  const target = {
+    x: Math.round((btnRect.left - listRect.left + listEl.scrollLeft) * 100) / 100,
+    y: Math.round((btnRect.top - listRect.top + listEl.scrollTop) * 100) / 100,
+    w: Math.round(btnRect.width * 100) / 100,
+    h: Math.round(btnRect.height * 100) / 100,
+  };
+  indicator.style.opacity = "1";
+  indicator.classList.remove("is-stretching");
+  const prev = optionRects.get(listEl);
+  const shouldAnimate =
+    animate &&
+    !reducedMotion() &&
+    prev &&
+    (Math.abs(target.y - prev.y) > 0.5 || Math.abs(target.h - prev.h) > 0.5);
+  if (!shouldAnimate) {
+    indicator.style.transition = "none";
+    applyNavRect(indicator, target);
+    void indicator.offsetWidth;
+    indicator.style.transition = "";
+    optionRects.set(listEl, target);
+    return;
+  }
+  indicator.style.transition = "none";
+  applyNavRect(indicator, prev);
+  void indicator.offsetWidth;
+  const deltaY = target.y - prev.y;
+  const jumpSteps = Math.abs(deltaY) / Math.max(target.h, 1);
+  indicator.style.setProperty("--origin-y", deltaY > 0 ? "top" : "bottom");
+  indicator.style.transition = "";
+  requestAnimationFrame(() => {
+    applyNavRect(indicator, target);
+    if (jumpSteps > 1.25) indicator.classList.add("is-stretching");
+    optionRects.set(listEl, target);
+  });
+}
 function modeList() {
-  return Object.entries(modes)
-    .map(
-      ([task, [name, glyph, desc, count]]) =>
-        `<button class="option" data-act="use:${task}">${icon(glyph)}<span>${name}<em>${desc}${count ? " · " + count + " image" + (count === 2 ? "s" : "") : ""}${disabled(task) ? " · " + disabled(task) : ""}</em></span>${task === mode ? icon("check") : ""}</button>`,
-    )
-    .join("");
+  return `<div class="mode-list" role="radiogroup" aria-label="Analysis tool">
+ <div class="option-liquid-indicator" aria-hidden="true"><div class="option-liquid-capsule"></div></div>
+ ${Object.entries(modes)
+   .map(
+     ([task, [name, glyph, desc, count]]) =>
+       `<button type="button" role="radio" aria-checked="${task === mode}" class="option${task === mode ? " selected" : ""}" data-act="use:${task}">${icon(glyph)}<span>${name}<em>${desc}${count ? " · " + count + " image" + (count === 2 ? "s" : "") : ""}${disabled(task) ? " · " + disabled(task) : ""}</em></span>${task === mode ? icon("check") : ""}</button>`,
+   )
+   .join("")}</div>`;
 }
 function guide() {
   return `<p>Drop, paste or attach up to two PNG, JPEG or GeoTIFF files. Each can be up to 25 MiB and 25 megapixels. Files go to the analysis server for preview and processing.</p>
@@ -715,16 +1044,37 @@ async function action(code) {
     case "close":
       dialog.close();
       break;
-    case "mode":
+    case "mode": {
       modal("Analysis tool", modeList());
+      const modalList = dialog.querySelector(".mode-list");
+      if (modalList) positionOptionIndicator(modalList, { animate: false });
       break;
-    case "use":
+    }
+    case "use": {
+      if (dialog.open && !reducedMotion()) {
+        const listEl = dialog.querySelector(".mode-list");
+        const chosen = listEl?.querySelector(`[data-act="use:${arg}"]`);
+        if (listEl && chosen && mode !== arg) {
+          listEl.style.pointerEvents = "none";
+          listEl.querySelectorAll(".option").forEach((o) => {
+            const match = o === chosen;
+            o.classList.toggle("selected", match);
+            o.setAttribute("aria-checked", String(match));
+            const existingCheck = o.querySelector('svg:last-child use[href$="#check"]')?.closest("svg");
+            if (match && !existingCheck) o.insertAdjacentHTML("beforeend", icon("check"));
+            else if (!match && existingCheck) existingCheck.remove();
+          });
+          positionOptionIndicator(listEl, { animate: true });
+          await new Promise((r) => setTimeout(r, 230));
+        }
+      }
       if (current && !current.live && view !== "compare") attachments = [];
       if (question.startsWith(modes[mode][2] + " · ")) question = "";
       mode = arg;
       error = "";
       go("analysis");
       break;
+    }
     case "sample":
       await attach([], scenes[id]);
       break;
@@ -1058,6 +1408,7 @@ document.addEventListener("paste", (e) => {
 $("#bell").innerHTML = icon("bell");
 function syncNavigation() {
   setDrawer(false);
+  syncRailAccessibility();
   $("#collapse").innerHTML = icon(mobile.matches ? "menu" : "panel-left");
 }
 $("#shade").onclick = () => setDrawer(false, true);
@@ -1066,8 +1417,81 @@ $("#collapse").onclick = () => {
   else {
     document.body.classList.toggle("collapsed");
     setDrawer(false);
+    const open = syncRailAccessibility();
+    if (open) positionNavIndicator({ animate: false });
   }
 };
+const railEl = $("#rail");
+railEl.addEventListener("transitionend", (e) => {
+  if (e.target !== railEl || e.propertyName !== "transform") return;
+  const open = mobile.matches
+    ? document.body.classList.contains("menu")
+    : !document.body.classList.contains("collapsed");
+  if (open) positionNavIndicator({ animate: false });
+});
+let hoveredNavLink = null;
+railEl.addEventListener("pointermove", (e) => {
+  if (reducedMotion() || e.pointerType === "touch") return;
+  const link = e.target.closest("nav a, .foot a");
+  if (hoveredNavLink && hoveredNavLink !== link) {
+    hoveredNavLink.style.removeProperty("--gx");
+    hoveredNavLink.style.removeProperty("--gy");
+  }
+  hoveredNavLink = link;
+  if (!link) return;
+  const rect = link.getBoundingClientRect();
+  link.style.setProperty("--gx", `${e.clientX - rect.left}px`);
+  link.style.setProperty("--gy", `${e.clientY - rect.top}px`);
+});
+railEl.addEventListener("pointerleave", () => {
+  if (hoveredNavLink) {
+    hoveredNavLink.style.removeProperty("--gx");
+    hoveredNavLink.style.removeProperty("--gy");
+    hoveredNavLink = null;
+  }
+});
+let hoveredToolBtn = null;
+function bindLiquidHover(container, selector) {
+  let active = null;
+  container.addEventListener("pointermove", (e) => {
+    if (reducedMotion() || e.pointerType === "touch") return;
+    const el = e.target.closest(selector);
+    if (active && active !== el) {
+      active.style.removeProperty("--gx");
+      active.style.removeProperty("--gy");
+    }
+    active = el;
+    hoveredToolBtn = el;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    el.style.setProperty("--gx", `${e.clientX - rect.left}px`);
+    el.style.setProperty("--gy", `${e.clientY - rect.top}px`);
+  });
+  container.addEventListener("pointerleave", () => {
+    if (active) {
+      active.style.removeProperty("--gx");
+      active.style.removeProperty("--gy");
+      active = null;
+      hoveredToolBtn = null;
+    }
+  });
+}
+bindLiquidHover(content, ".composer .tools .attach, .composer .tools .mode, .mode-list .option");
+bindLiquidHover(dialog, ".mode-list .option");
+window.addEventListener("resize", () => {
+  positionNavIndicator({ animate: false });
+  const modalList = dialog.open && dialog.querySelector(".mode-list");
+  if (modalList) positionOptionIndicator(modalList, { animate: false });
+  const guideList = content.querySelector(".mode-list");
+  if (guideList) positionOptionIndicator(guideList, { animate: false });
+});
+document.fonts?.ready?.then(() => {
+  positionNavIndicator({ animate: false });
+  const modalList = dialog.open && dialog.querySelector(".mode-list");
+  if (modalList) positionOptionIndicator(modalList, { animate: false });
+  const guideList = content.querySelector(".mode-list");
+  if (guideList) positionOptionIndicator(guideList, { animate: false });
+});
 mobile.addEventListener("change", syncNavigation);
 syncNavigation();
 window.addEventListener("hashchange", render);
