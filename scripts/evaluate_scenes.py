@@ -49,7 +49,7 @@ def main():
 
     parser = argparse.ArgumentParser()
     parser.add_argument("parquet")
-    parser.add_argument("--per-class", type=int, default=5)
+    parser.add_argument("--per-class", type=int, default=20)
     args = parser.parse_args()
     rows = duckdb.execute(
         """
@@ -77,13 +77,23 @@ def main():
         ("openai/clip-vit-base-patch32", baseline),
         (remote.MODEL, lambda imgs: remote.vectors(imgs) @ remote.vocabulary().T),
     ]:
-        ranks = np.argsort(-score(images), axis=1)
+        scores = score(images)
+        ranks = np.argsort(-scores, axis=1)
         hits.append(ranks[:, 0] == y)
         results[name] = {
             "top_1": int(hits[-1].sum()),
             "top_3": int((ranks[:, :3] == y[:, None]).any(axis=1).sum()),
         }
         print(name, results[name], file=sys.stderr, flush=True)
+        top_two = np.take_along_axis(scores, ranks[:, :2], axis=1)
+        close = (top_two[:, 0] - top_two[:, 1]) < 0.01
+        results[name]["gap_below_0.01"] = {
+            "count": int(close.sum()),
+            "correct": int(hits[-1][close].sum()),
+        }
+        results[name]["class_correct"] = {
+            label: int(hits[-1][y == i].sum()) for i, label in enumerate(remote.LABELS)
+        }
     results["remote_only_correct"] = int((hits[1] & ~hits[0]).sum())
     results["baseline_only_correct"] = int((hits[0] & ~hits[1]).sum())
     print(json.dumps(results, indent=2))

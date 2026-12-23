@@ -63,19 +63,31 @@ LABELS = (
 )
 
 
+def available():
+    from importlib.util import find_spec
+
+    try:
+        return all(
+            find_spec(name) is not None
+            for name in (
+                "open_clip",
+                "torch",
+                "torchvision",
+                "huggingface_hub",
+                "safetensors",
+            )
+        )
+    except (ImportError, ValueError):
+        return False
+
+
 def cached():
     """No network requests during health checks or automatic model selection."""
     try:
-        from importlib.util import find_spec
-
         from huggingface_hub import try_to_load_from_cache
 
         path = try_to_load_from_cache(MODEL, "model.safetensors", revision=REVISION)
-        return (
-            isinstance(path, str)
-            and Path(path).is_file()
-            and find_spec("open_clip") is not None
-        )
+        return isinstance(path, str) and Path(path).is_file() and available()
     except (ImportError, OSError, ValueError):
         return False
 
@@ -140,6 +152,7 @@ def vocabulary():
     return text_vectors(LABELS)
 
 
+@lru_cache(maxsize=16)
 def text_vectors(labels):
     import torch
 

@@ -52,9 +52,13 @@ export function resized(a, w, h) {
 
 export function requestTask(query) {
   if (/green (cover|excess|pixels)|excess green|greenness/i.test(query))
-    return "green";
+    return /\b(change[ds]?|gain(ed)?|loss|lost|increase[ds]?|decrease[ds]?|compare|before|after|between|over time|difference)\b/i.test(
+      query,
+    )
+      ? "green_change"
+      : "green";
   if (
-    /pixel (difference|change)|what changed|compare (images|scenes)/i.test(
+    /pixel (difference|change)|what changed|compare (these |the )?(images|scenes)/i.test(
       query,
     )
   )
@@ -63,7 +67,7 @@ export function requestTask(query) {
     return "statistics";
   if (/composite/i.test(query)) return "composite";
   if (
-    /classify|land[ -](use|cover)|scene matches|what (is visible|type of scene)|describe (this|the) (scene|image)/i.test(
+    /classify|land[ -](use|cover)|scene matches|what (is visible|type of scene|is in (this|the) image|can you see)|describe (this|the) (scene|image)/i.test(
       query,
     )
   )
@@ -79,6 +83,10 @@ export function measure(task, a, b, body) {
     sum = 0,
     sum2 = 0,
     diff = 0,
+    before = 0,
+    after = 0,
+    gained = 0,
+    lost = 0,
     marked = 0,
     rgb = [0, 0, 0],
     low = 255,
@@ -116,6 +124,16 @@ export function measure(task, a, b, body) {
       color = [63, 255, 166];
     if (task === "green") {
       on = 2 * g - r - b > 30;
+    } else if (task === "green_change") {
+      const wasGreen = 2 * g - r - b > 30;
+      const nowGreen = 2 * second[i + 1] - second[i] - second[i + 2] > 30;
+      before += Number(wasGreen);
+      after += Number(nowGreen);
+      gained += Number(!wasGreen && nowGreen);
+      lost += Number(wasGreen && !nowGreen);
+      base = [second[i], second[i + 1], second[i + 2]];
+      on = wasGreen !== nowGreen;
+      if (wasGreen) color = [241, 108, 149];
     } else {
       const d =
         (Math.abs(r - second[i]) +
@@ -149,6 +167,17 @@ export function measure(task, a, b, body) {
     answer = "Red shows radar intensity. Cyan shows optical brightness.";
     definition =
       "Browser false-color composite. Channels have different scales.";
+  } else if (task === "green_change") {
+    const percent = (count) => ((100 * count) / n).toFixed(2) + "%";
+    answer = `Visible green went from ${percent(before)} in A to ${percent(after)} in B. The net change was ${after >= before ? "+" : ""}${((100 * (after - before)) / n).toFixed(2)} percentage points.`;
+    Object.assign(metrics, {
+      "Green in A": percent(before),
+      "Green in B": percent(after),
+      Gained: percent(gained),
+      Lost: percent(lost),
+    });
+    definition =
+      "Mint marks new green pixels and pink marks losses on B. Both use 2G − R − B > 30. This measures display color only. Check registration, lighting and season before interpreting a change.";
   } else {
     answer =
       ((100 * marked) / n).toFixed(2) +

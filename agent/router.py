@@ -129,12 +129,26 @@ def _explicit_route(task: str, method: str = "question-intent") -> Route:
 
 def route_query(query: str) -> Route:
     """Route with MiniLM cosine similarity, falling back to transparent keywords."""
-    if re.fullmatch(r"(?:please )?(?:classify (?:this |the )?(?:scene|image|land cover)|scene matches|scene analysis|analy[sz]e (?:this|the) (?:image|scene)|what (?:kind|type) of scene is this)[?.!]*", query.strip(), re.I):
-        return Route("scene", 1.0, {"scene":1.0}, "explicit-specialist")
+    if re.fullmatch(
+        r"(?:please )?(?:classify (?:this |the )?(?:scene|image|land cover)|scene matches|scene analysis|analy[sz]e (?:this|the) (?:image|scene)|what (?:kind|type) of scene is this)[?.!]*",
+        query.strip(),
+        re.IGNORECASE,
+    ):
+        return Route("scene", 1.0, {"scene": 1.0}, "explicit-specialist")
     # Explicit measurement requests should not trigger a model download.
+    if re.search(
+        r"\b(?:green cover|green excess|excess green|green pixels|greenness)\b",
+        query,
+        re.IGNORECASE,
+    ) and re.search(
+        r"\b(?:chang(?:e|es|ed)|gain(?:ed)?|loss|lost|increase[ds]?|decrease[ds]?|compare|before|after|between|over time|difference)\b",
+        query,
+        re.IGNORECASE,
+    ):
+        return Route("green_change", 1.0, {"green_change": 1.0}, "measurement-keyword")
     for task, pattern in {
         "statistics": r"brightness|contrast|image statistics|mean rgb|luminance",
-        "green": r"green cover|green excess|excess green|green pixels",
+        "green": r"green cover|green excess|excess green|green pixels|greenness",
         "difference": r"pixel differences?|rgb differences?|pixel change",
         "composite": r"false[ -]colou?r composite|radar composite",
     }.items():
@@ -142,7 +156,9 @@ def route_query(query: str) -> Route:
             return Route(task, 1.0, {task: 1.0}, "measurement-keyword")
     # Route clear intents before similarity. A paraphrased textual question
     # must not become an unrelated caption or heatmap because of embeddings.
-    normalized_query = re.sub(r"\s+", " ", re.sub(r"[^a-z0-9 ]", " ", query.lower())).strip()
+    normalized_query = re.sub(
+        r"\s+", " ", re.sub(r"[^a-z0-9 ]", " ", query.lower())
+    ).strip()
     if canonical_question(query).answer_type:
         return _explicit_route("vqa")
     paired = re.search(
@@ -151,13 +167,25 @@ def route_query(query: str) -> Route:
         r"two (?:dates|timestamps)|both images|what (?:has )?changed)\b",
         normalized_query,
     )
-    fusion = re.search(r"\b(?:sar|radar|both sensors|multispectral)\b", normalized_query)
-    if fusion and re.search(r"\b(?:fuse|fusion|merge|combine|together|joint|both)\b", normalized_query):
+    fusion = re.search(
+        r"\b(?:sar|radar|both sensors|multispectral)\b", normalized_query
+    )
+    if fusion and re.search(
+        r"\b(?:fuse|fusion|merge|combine|together|joint|both)\b", normalized_query
+    ):
         return _explicit_route("optical_sar", "explicit-specialist")
-    change_question = re.search(r"\b(?:changed|increased|decreased|expanded|disappeared|appeared|grown|shrunk|lost|gained)\b", normalized_query)
-    if change_question and re.match(r"^(?:has|have|did|which|where|how|what)\b", normalized_query):
+    change_question = re.search(
+        r"\b(?:change[ds]?|increase[ds]?|decrease[ds]?|expand(?:ed)?|disappear(?:ed)?|appeared|grown|shrunk|lost|gained)\b",
+        normalized_query,
+    )
+    if change_question and re.match(
+        r"^(?:has|have|did|which|where|how|what)\b", normalized_query
+    ):
         return _explicit_route("change_detection", "explicit-specialist")
-    if paired or re.match(r"^(?:compare|detect (?:the )?changes?|show (?:the )?differences)\b", normalized_query):
+    if paired or re.match(
+        r"^(?:compare|detect (?:the )?changes?|show (?:the )?differences)\b",
+        normalized_query,
+    ):
         return _explicit_route("change_detection", "explicit-specialist")
     if re.match(r"^(?:please |could you |can you )?(?:where|highlight|locate|point out|mark|draw (?:a )?box|show (?:me )?where)\b", normalized_query):
         return _explicit_route("grounding", "explicit-specialist")

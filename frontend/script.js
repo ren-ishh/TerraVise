@@ -1,4 +1,4 @@
-import { chooseArea, mark } from "./focus.js";
+import { chooseArea, mark, cellRegion } from "./focus.js";
 import { scenes, modes, pages, measurements } from "./catalog.js";
 import { read, write, reports } from "./storage.js?v=20261223-review";
 
@@ -501,7 +501,10 @@ function attachmentRow(editable = true, items = attachments, turnId = null) {
     .join("")}</div>`;
 }
 function quickTools(){
-  if (loading || busy || attachments.length !== 1 || attachments[0].modality !== "Optical") return ""
+  if (loading || busy || !attachments.length || attachments.some(a => a.modality !== "Optical")) return "";
+  if (attachments.length === 2) return `<div class="quick" aria-label="Compare images">
+    ${btn("quick:difference", "columns-2", "Pixel difference")}
+    ${btn("quick:green_change", "leaf", "Green cover change")}</div>`;
   const a=attachments[0]
   return `<div class="quick" aria-label="Image tools">
     ${btn("focus","focus",a.region?"Edit focus":"Focus area")}
@@ -592,16 +595,30 @@ function chatThread() {
  </div>
  <div class="chat-composer">${composer()}</div>`;
 }
-function rankedEvidence(data) {
-  const {rankings,regions}=data
-  if (!rankings?.length) return ""
-  const scoreName=data.ranking_label||"Cosine similarity"
+function rankedEvidence({ id, data }) {
+  const { rankings, regions } = data;
+  if (!rankings?.length) return "";
+  const scoreName = data.ranking_label || "Cosine similarity";
+  const local = regions?.length ? `<details>
+    <summary>Explore ${regions.length} local matches</summary>
+    <div class="region-grid">${regions.map((cell, i) =>
+      `<button type="button" data-act="cell:${id}:${i}">
+       <em>${esc(cell.position)}</em><strong>${esc(cell.label)}</strong>
+       <span>${Number(cell.score).toFixed(3)}</span></button>`).join("")}
+    </div>
+    <p>Select a square to inspect that area. Neighboring crops overlap for context.</p>
+    </details>` : "";
   return `<section class="candidates">
     <div class="row"><strong>Closest matches</strong><em>${esc(scoreName)}</em></div>
-    ${rankings.map(({label,score})=>`<div class="rank"><span>${esc(label)}</span>
-    <meter aria-label="${esc(label)}" value="${Number(score)}" min="0" max="1"></meter><b>${Number(score).toFixed(3)}</b></div>`).join("")}
-    ${regions?.length?`<details><summary>Explore 9 local matches</summary><div class="region-grid">${regions.map(cell=>`<div><em>${esc(cell.position)}</em>${esc(cell.label)}</div>`).join("")}</div><p>Each square shows its closest label. Neighboring crops overlap for context.</p></details>`:""}
-   </section>`
+    ${rankings.map(({label,score}) => `<div class="rank"><span>${esc(label)}</span>
+      <meter aria-label="${esc(label)}" value="${Number(score)}" min="${score < 0 ? -1 : 0}" max="1"></meter>
+      <b>${Number(score).toFixed(3)}</b></div>`).join("")}
+    ${local}</section>`;
+}
+function methodName(trace) {
+  if (trace.context_model) return "BLIP + RemoteCLIP";
+  if (trace.model_used?.startsWith("MVRL/remote-clip")) return "RemoteCLIP";
+  return trace.model_used || "No inference";
 }
 function report(r) {
   const {
@@ -625,10 +642,10 @@ function report(r) {
  <div class="row"><div class="turn-heading"><h2>${modes[task][0]}</h2><time datetime="${new Date(ts).toISOString()}">${date(ts)}</time></div>${saveBtn}</div>
  <div class="request">${attachmentRow(false, r.inputs, r.id)}<p>${esc(r.question)}</p></div>
  <article class="glass panel">
- <div class="row"><h2>${r.data.answer_status==="uncertain"?"Inconclusive":"Findings"}</h2><em class="method">${esc(trace.model_used || "No inference")}</em></div>
- ${trace.region?`<em>Selected area in source pixels · ${trace.region.source_xyxy.join(" / ")}</em>`:""}
+ <div class="row"><h2>${r.data.answer_status==="uncertain"?"Inconclusive":"Findings"}</h2><em class="method">${esc(methodName(trace))}</em></div>
+ ${trace.region?`<em>Focus · ${trace.region.source_xyxy[2]-trace.region.source_xyxy[0]} × ${trace.region.source_xyxy[3]-trace.region.source_xyxy[1]} px · origin (${trace.region.source_xyxy.slice(0,2).join(", ")})</em>`:""}
  <p class="answer">${esc(answer)}</p>
- ${rankedEvidence(r.data)}
+ ${rankedEvidence(r)}
  ${
    metrics
      ? `<div class="metrics">${Object.entries(metrics)
@@ -797,7 +814,7 @@ function guide() {
   if (device) return `<p>Add one or two PNG or JPEG images up to 25 MiB and 25 megapixels each. Images stay on this device. History saves previews and results in this browser unless disabled in Settings.</p>
   <section class="glass panel"><h2>Choose a tool</h2><p>Auto detect recognizes requests like “Classify this scene” and “Measure brightness”. Open-ended questions, GeoTIFFs and larger vision models require the server edition.</p>${modeList()}</section>
   <section class="glass panel"><h2>Interpreting scene matches</h2><p>The ten labels come from <a href="assets/eurosat-license.txt">EuroSAT</a> by Helber and colleagues, using Copernicus Sentinel-2 imagery. Try a Sentinel-2 sample in the library. The small network classified 5,153 of 5,400 held-out tiles correctly. Results on other imagery may differ substantially.</p><p>Use square RGB tiles about 640 m across. The model always compares ten classes, so unrelated photos can receive high scores. MODIS samples illustrate color measurements at much larger scales.</p>
-  <p>Use Focus area to crop before measuring. Align images before comparing them. Visible green measures color only, and differences in lighting or season can appear as changes.</p></section>`;
+  <p>Use Focus area to crop before measuring. Green cover change shows newly green pixels in mint and losses in pink. Align images before comparing them. Visible green measures color only, and differences in lighting or season can appear as changes.</p></section>`;
   return `<p>Drop, paste or attach up to two PNG, JPEG or GeoTIFF files. Each can be up to 25 MiB and 25 megapixels. Files go to the analysis server for preview and processing.</p>
  <div class="panel glass"><h2>Choose a tool</h2><p>Auto detect uses your question. Select a tool for a specific measurement or model. For fixed measurements and captions the question is an optional report label.</p>${modeList()}</div>
  <section class="glass panel"><h2>Focus and scene matching</h2><p>Select an optical image, then choose Focus area to inspect a smaller part of the original. The outline applies to follow-up questions. Scene matches ranks 45 aerial categories with RemoteCLIP, which downloads on first use. Scores compare labels and cannot establish the presence or count of objects. For aligned pairs, try “Has forest cover changed?” after the model is cached.</p><h2>Reading the evidence</h2>
@@ -924,7 +941,7 @@ async function run() {
         : disabled(mode);
   if (
     !error &&
-    ["scene","vqa", "grounding", "green", "captioning", "change_detection"].includes(
+    ["scene","vqa", "grounding", "green", "green_change", "captioning", "change_detection"].includes(
       mode,
     ) &&
     attachments.some((a) => a.modality === "SAR")
@@ -982,7 +999,7 @@ async function run() {
     if (e.name !== "AbortError") {
       error = e.message;
       notify("Analysis failed. Check your inputs and tool selection.");
-    } else error = "Stopped waiting. Server processing may continue.";
+    } else error = device ? "Analysis stopped." : "Stopped waiting. Server processing may continue.";
   } finally {
     busy = false;
     if (["analysis", "compare", "history", "analytics", "saved"].includes(view))
@@ -1044,6 +1061,9 @@ async function action(code) {
     (busy || loading) &&
     [
       "new",
+      "quick",
+      "focus",
+      "cell",
       "sample",
       "submit",
       "add",
@@ -1088,6 +1108,24 @@ async function action(code) {
     case "close":
       dialog.close();
       break;
+    case "cell": {
+      const region = cellRegion(item, Number(sub));
+      const source = item.inputs[0];
+      const active = attachments.length === 1 && attachments[0].modality === "Optical"
+        && attachments[0].src === source.src && attachments[0].name === source.name
+        && attachments[0].width === source.width && attachments[0].height === source.height;
+      if (!active) {
+        modal("Local match", `<div class="selection"><img src="${source.src}" alt="${esc(source.name)}">${mark(region)}</div><p>Reattach the original image to analyze this area.</p>`, "region-dialog");
+        break;
+      }
+      chooseArea(dialog, modal, { ...source, region }, box => {
+        attachments[0].region = box;
+        error = "";
+        draw();
+        $(".chat-composer").scrollIntoView({block:"end"});
+      });
+      break;
+    }
     case "focus":
       chooseArea(dialog,modal,attachments[0],box=>{attachments[0].region=box;error="";draw()})
       break;

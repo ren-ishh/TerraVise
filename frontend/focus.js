@@ -71,3 +71,19 @@ export function chooseArea(dialog, modal, input, onChange) {
   dialog.querySelector(".clear-focus").onclick = () => finish(null);
   paint();
 }
+
+// Project a local match back to the original raster, even for nested selections.
+export function cellRegion(turn, index) {
+  const source = turn.inputs[0];
+  const [x, y, r, b] = turn.data.trace.region?.source_xyxy ?? [
+    0,
+    0,
+    source.width,
+    source.height,
+  ];
+  const last = turn.data.regions.at(-1).box_xyxy;
+  const [left, top, right, bottom] = turn.data.regions[index].box_xyxy;
+  const nx = (value) => (x + (value * (r - x)) / last[2]) / source.width;
+  const ny = (value) => (y + (value * (b - y)) / last[3]) / source.height;
+  return [nx(left), ny(top), nx(right), ny(bottom)];
+}

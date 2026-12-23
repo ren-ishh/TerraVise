@@ -2029,6 +2029,7 @@ body.reduced .chat-thread {
 .region-dialog{width:min(620px,95vw)}
 .selection{touch-action:none;user-select:none;cursor:crosshair;position:relative;overflow:hidden;width:fit-content;margin:auto}
 .selection img{display:block;max-width:100%;max-height:44vh;pointer-events:none}
+
 .region-dialog output{display:block;text-align:center;color:var(--ice);margin-top:12px}
 .region-dialog .apply{background:#c3e4ff;color:#0b1625}
 .region-dialog .apply:disabled{opacity:.5}
@@ -2039,11 +2040,22 @@ body.reduced .chat-thread {
 .rank meter::-webkit-meter-optimum-value{background:#86c6ff}
 .candidates details{margin-top:16px}
 .region-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px;margin-top:14px}
-.region-grid div{border:1px solid var(--line);border-radius:9px;padding:9px;overflow-wrap:anywhere;font-size:13px}
+.region-grid button{border:1px solid var(--line);border-radius:9px;padding:9px;overflow-wrap:anywhere;font-size:13px}
 .method{text-align:right;max-width:58%;overflow-wrap:anywhere}
 .answer{white-space:pre-line;overflow-wrap:anywhere}
 @media(max-width:620px){
  .rank{grid-template-columns: minmax(0,1fr) 22% 45px}
  .quick button,.presets button{min-height:44px}
- .region-grid div{font-size:11px;padding:5px}
+ .region-grid button{font-size:11px;padding:5px}
+}
+
+.region-grid button{display:flex;flex-direction:column;text-align:left;align-items:flex-start;justify-content:space-between;gap:5px;background:#b9dfff08}
+.region-grid button:hover,.region-grid button:focus-visible{border-color:#89c6fa;background:#48668044}
+.region-grid strong{font-weight:500;max-width:100%}
+.region-grid span{font:12px monospace;color:#99d4ff}
+.rank meter::-webkit-meter-bar{border:0;background:#334a63}
+.rank meter::-webkit-meter-optimum-value{border-radius:10px}
+@media(max-width:620px){
+ .candidates .region-grid button {padding:8px 5px}
+ .candidates .region-grid em{font-size:11px}
 }

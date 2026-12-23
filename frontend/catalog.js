@@ -14,6 +14,12 @@ export const modes = {
     1,
   ],
   green: ["Green cover", "leaf", "Map visible green excess", 1],
+  green_change: [
+    "Green cover change",
+    "leaf",
+    "Map gains and losses in visible green",
+    2,
+  ],
   difference: [
     "Pixel difference",
     "columns-2",
@@ -52,7 +58,13 @@ export const modes = {
     2,
   ],
 };
-export const measurements = ["statistics", "green", "difference", "composite"];
+export const measurements = [
+  "statistics",
+  "green",
+  "green_change",
+  "difference",
+  "composite",
+];
 export const scenes = [
   ["Bahama Banks", "04 Mar 2024", "bahamas", "statistics"],
   ["Mount Everest", "05 Nov 2023", "everest", "statistics"],

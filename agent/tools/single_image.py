@@ -10,8 +10,8 @@ from typing import Any
 import numpy as np
 from PIL import Image, ImageDraw
 
-from preprocessing.image_io import ImageSource, load_rgb
 from agent.tools.model_cache import load_blip_models, load_clip_model
+from preprocessing.image_io import ImageSource, load_rgb
 
 VQA_CONFIDENCE_DEFINITION = "Mean softmax probability across generated BLIP-VQA answer tokens."
 CAPTION_CONFIDENCE_DEFINITION = (

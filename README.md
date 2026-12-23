@@ -4,6 +4,12 @@ TerraVise is a satellite imagery workspace for comparing scenes, measuring pixel
 
 Repository: <https://github.com/ren-ishh/TerraVise>
 
+## Start with an image
+
+Select **Scene matches** for ranked aerial categories. Choose **Focus area** to inspect one part of an optical image. With two aligned optical images, use **Green cover change** to compare gains and losses or ask “Has forest cover changed?” in Auto. [Model setup, limitations and reproducible checks](docs/EVIDENCE.md) explain what the rankings and overlays measure.
+
+The on-device edition uses a compact ten-class EuroSAT classifier and browser measurements. The server edition below runs the larger models and handles open-ended questions.
+
 ## Status
 
 - FastAPI serves the workspace with no frontend build step. The base install supports image statistics, visible green excess, pixel difference maps and radar composites.
@@ -46,7 +52,7 @@ Open <http://localhost:4000>. Start with **Nile Delta** and press the arrow to r
 
 ### API
 
-`POST /api/preview` accepts multipart `image` and `modality` and returns dimensions and a PNG preview. `POST /api/ask` accepts `query`, `image1`, optional `image2`, `modality1`, `modality2` and an optional `task`. The task can be `auto` (default), `statistics`, `green`, `difference`, `composite`, `vqa`, `captioning`, `grounding`, `change_detection` or `optical_sar`. See `/docs` for the interactive API.
+`POST /api/preview` accepts multipart `image` and `modality` and returns dimensions and a PNG preview. `POST /api/ask` accepts `query`, `image1`, optional `image2`, `modality1`, `modality2` and an optional `task`. The task can be `auto` (default), `scene`, `statistics`, `green`, `green_change`, `difference`, `composite`, `vqa`, `captioning`, `grounding`, `change_detection` or `optical_sar`. For one optical image you can also send `region` as a JSON array of normalized edges such as `[0,0,0.5,1]` for the left half. See `/docs` for the interactive API.
 
 Display measurements use a preview up to 1024 pixels on the longest side. The green threshold is 2G − R − B > 30, and the RGB difference threshold is mean absolute channel difference > 30 on an 8-bit scale. These describe displayed color and cannot establish vegetation health or physical land change. The false-color composite places radar intensity in red and optical brightness in green and blue. It is separate from checkpoint-based fusion classification. Measurements report null confidence and explain the method.
 
@@ -71,9 +77,12 @@ pip install playwright
 python -m playwright install chromium
 python scripts/check_workspace.py
 python scripts/check_mobile_workspace.py
+python scripts/check_chat_history.py
+# Requires the RemoteCLIP dependencies and weights
+python scripts/check_focus.py
 ```
 
-Tests in `tests/` generate small in-memory PNG fixtures, so they do not require populated `samples/` folders. The integration tests skip fusion-only checks when the trained checkpoint is present and cover the missing-checkpoint fallback when it is absent.
+Default tests use generated fixtures. The RemoteCLIP integration test uses the bundled optical airport image and skips when the pinned model is unavailable. The integration tests skip fusion-only checks when the trained checkpoint is present and cover the missing-checkpoint fallback when it is absent.
 
 ## Shared specialist contract
 
@@ -185,6 +194,15 @@ Checkpoint: `models/optical_sar_fusion.pt` (local/Drive only) · 17 active class
 | Validation after training, best epoch 6 (500) | 0.8927 | 0.2660 | 0.7422 | 0.4930 | 0.6090 |
 | Held-out `test` (500) | 0.8652 | 0.1160 | 0.7142 | 0.4954 | 0.5892 |
 
+### Scene and land-use classification
+
+| Task | Evaluation set | Result |
+| --- | --- | --- |
+| 45-way scene ranking | 900 RESISC45 validation images, 20 per class | RemoteCLIP 66.00% first choice, 87.11% within three. Baseline CLIP 60.67% and 83.22%. |
+| 10-way on-device land use | 5,400 EuroSAT RGB test tiles | 5,153 correct (95.43%) |
+
+These are different tasks with different class sets. Neither measures open-ended visual question answering. The [evidence guide](docs/EVIDENCE.md) includes reproducible commands, class-specific failure cases and score interpretation.
+
 ### Other benchmarks
 
 | Benchmark | Split / model | Evaluated samples | Result | Status |
@@ -219,7 +237,7 @@ See [docs/TEAM_WORKFLOW.md](docs/TEAM_WORKFLOW.md) for ownership, branch/PR rule
 ## Known limitations
 
 - Simple unqualified presence/count and selected scene-level paraphrases share a canonical VQA prompt. The trace includes the original question and the actual model prompt. Questions with different subjects, qualifiers, negation or spatial relations are not merged. A response of the wrong answer type is reported as uncertain, not invented or coerced into a prediction.
-- Canonical wording improves repeatability, not factual accuracy. The fine-tuned RSVQA checkpoint is required for the reported satellite-specific benchmark; the general model fallback is labeled in the trace. Free-form, compound, and precise counting questions remain model-limited. Paired-image specialists report visual change or fusion instead of answering arbitrary text questions.
+- Canonical wording improves repeatability, not factual accuracy. The fine-tuned RSVQA checkpoint is required for the reported satellite-specific benchmark; the general model fallback is labeled in the trace. Free-form, compound, and precise counting questions remain model-limited. Paired-image tools measure visual changes or perform fusion. Auto can match a single supported subject across dates. General pair reasoning requires the optional local Qwen model.
 
 - Change-detection captions are model-generated and can be inaccurate on aerial imagery; treat them as a visual-change hint, not a semantic change classification.
 - Captioning reports mean token-level generation probability; it is not a calibrated semantic-accuracy score.

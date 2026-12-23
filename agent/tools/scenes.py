@@ -57,6 +57,7 @@ def is_overview(query, route):
 
 def change_target(query):
     """Do not silently reduce a compound or spatial question to a single noun."""
+    query = re.sub(r"\bbefore and after\b", "over time", query, flags=re.IGNORECASE)
     if re.search(
         r"\b(?:near|beside|without|except|behind|between the roads|next to|left|right|not|south|north|east|west|top|bottom|and|or|instead|by the)\b",
         query,
@@ -120,7 +121,8 @@ def scene_report(image):
     scores = remote.vectors([image, *patches]) @ remote.vocabulary().T
     choices = ranks(scores[0])
     label = choices[0]["label"]
-    gap = choices[0]["score"] - choices[1]["score"]
+    first, second = np.sort(scores[0])[-2:][::-1]
+    gap = float(first - second)
     weak = gap < 0.01
     answer = (
         f"The closest scene matches are {label} and {choices[1]['label']}. The scores are close."

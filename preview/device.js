@@ -14,7 +14,10 @@ for (const name of [
   delete modes[name];
 modes.auto[2] = "Choose a tool from your request";
 modes.scene[2] = "Compare ten EuroSAT land-use labels";
-scenes.splice(9);
+for (const scene of scenes.filter((s) =>
+  s.urls.some((url) => url.endsWith(".tif")),
+))
+  scenes.splice(scenes.indexOf(scene), 1);
 const tiles = ["Residential_1003", "Forest_100", "River_100"].map((id, i) => ({
   title: ["Town blocks", "Woodland", "River bend"][i],
   date: "EuroSAT RGB",
@@ -52,10 +55,16 @@ export async function localPost(path, body, signal) {
     );
   if (task === "composite" && body.get("modality1") === body.get("modality2"))
     throw Error("Select one optical and one SAR image.");
-  if (["scene", "green"].includes(task) && body.get("modality1") === "SAR")
+  if (
+    ["scene", "green", "green_change"].includes(task) &&
+    [body.get("modality1"), body.get("modality2")].includes("SAR")
+  )
     throw Error("Select an optical image for this tool.");
   const a = await raster(body.get("image1"), 1024, region);
   const b = pair ? await raster(body.get("image2"), 1024) : null;
+  const warnings = [];
+  if (b && (a.width !== b.width || a.height !== b.height))
+    warnings.push("Images have different dimensions. Check alignment.");
   let report;
   if (task === "scene") {
     if (Math.min(a.width, a.height) < 32)
@@ -71,8 +80,19 @@ export async function localPost(path, body, signal) {
     if (contrast < 2)
       throw Error("Too little detail to classify. Try another scene.");
     report = await classify(rgb);
+    if (a.width !== 64 || a.height !== 64) {
+      warnings.push(
+        "This view was resized for the classifier. Check that it covers roughly 640 m on each side.",
+      );
+      if (Math.max(a.width, a.height) / Math.min(a.width, a.height) > 1.25) {
+        report.answer_status = "uncertain";
+        warnings.push(
+          "For a less distorted result, use Focus area to select a square.",
+        );
+      }
+    }
   } else report = measure(task, a, b, body);
-  signal?.throwIfAborted();
+  if (signal?.aborted) throw new DOMException("Stopped", "AbortError");
   return {
     ...report,
     evidence_image: a.canvas.toDataURL(),
@@ -92,10 +112,7 @@ export async function localPost(path, body, signal) {
         ? { normalized_xyxy: region, source_xyxy: a.pixels }
         : undefined,
       validation_status: "passed",
-      warnings:
-        b && (a.width !== b.width || a.height !== b.height)
-          ? ["Images have different dimensions. Check alignment."]
-          : [],
+      warnings,
       latency_ms: performance.now() - start,
       timestamp_utc: new Date().toISOString(),
     },

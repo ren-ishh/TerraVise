@@ -1,10 +1,6 @@
 # SatQuery AI (TerraVise) — Architecture
 
-This describes the system as actually built in this repository: a FastAPI
-backend serving a static HTML/CSS/JS frontend, a semantic query router, five
-specialist tools, and committed evaluation evidence. It is **not** a Streamlit
-app, and the recorded VQA adaptation is **fine-tuning, not LoRA** (see
-[../evaluation/README.md](../evaluation/README.md)).
+FastAPI serves a static workspace and dispatches measurements and model requests. The [evidence guide](EVIDENCE.md) also describes a separate browser-only distribution with a compact classifier. The recorded RSVQA adaptation uses fine-tuning. See the [evaluation notes](../evaluation/README.md).
 
 ## System diagram
 
@@ -31,6 +27,9 @@ flowchart TD
     end
 
     subgraph Tools["Specialist tools (agent/tools/) — shared 4-key contract"]
+        GEO["RemoteCLIP scene ranking and subject-specific comparison"]
+        RGB["Display-space measurements"]
+        VLM["Opt-in local Qwen3-VL"]
         VQA["VQA<br/>BLIP-VQA: fine-tuned<br/>models/blip_vqa_rsvqa if present,<br/>else Salesforce/blip-vqa-base"]
         CAP["Captioning<br/>Salesforce/blip-image-captioning-base"]
         GND["Grounding (zero-shot)<br/>CLIP ViT-B/32 grid-patch<br/>cosine-similarity relevance + box overlay"]
@@ -51,10 +50,10 @@ flowchart TD
     ROUTER -->|"task + confidence + scores"| VALID
     VALID -->|"422 with message if invalid"| UI
     VALID --> IO
-    IO --> VQA & CAP & GND & CHG & FUS
+    IO --> VQA & CAP & GND & CHG & FUS & GEO & RGB & VLM
     CACHE -.-> VQA & CAP & GND & CHG
     WEIGHTS -.-> VQA & FUS
-    VQA & CAP & GND & CHG & FUS -->|"answer, evidence_image,<br/>confidence, confidence_definition"| TRACE
+    VQA & CAP & GND & CHG & FUS & GEO & RGB & VLM -->|"answer, evidence_image,<br/>confidence, confidence_definition"| TRACE
     TRACE -->|"JSON: answer, evidence PNG data URL,<br/>confidence + definition, trace"| UI
     SAMPLES -.->|"demo inputs"| UI
     EVAL -.->|"verified numbers for docs/demo"| UI
@@ -64,18 +63,13 @@ flowchart TD
 
 1. The browser posts the query, one or two images, and modality labels to
    `POST /api/ask` (`backend/main.py`).
-2. `agent/router.py` classifies the query into one of five tasks — `vqa`,
-   `captioning`, `grounding`, `change_detection`, `optical_sar` — using
-   MiniLM (`sentence-transformers/all-MiniLM-L6-v2`) cosine similarity against
-   per-tool example queries, with a transparent keyword fallback when the
-   embedding model is unavailable. The router returns its confidence, all
-   task scores, and the method used; all three land in the trace.
+2. Explicit tools and clear question intents take priority. The router can fall back to MiniLM similarity and then keywords. The backend checks which models are available for general overviews and paired queries. The trace records the selected tool and model.
 3. `agent/validation.py` checks file types (`.tif/.tiff/.png/.jpg/.jpeg`),
    image count for the routed task, readability (rasterio for GeoTIFF,
    Pillow otherwise), and that fusion requests carry one Optical and one SAR
    modality. Failures return HTTP 422 with a plain-language message;
    dimension mismatches produce a warning and are auto-resized.
-4. The specialist tool runs. Every tool returns the shared contract:
+4. For a selected area, `agent/region.py` crops the optical rendering in source coordinates. The specialist tool runs. Every tool returns the shared contract:
    `answer`, `evidence_image`, `confidence`, `confidence_definition`.
    Confidence means something different per tool — see the per-tool table in
    [../README.md](../README.md#per-tool-confidence-definitions).
@@ -88,6 +82,10 @@ flowchart TD
 
 | Task | Implementation | Evidence returned |
 | --- | --- | --- |
+| Scene matches | RemoteCLIP with three prompts per class | Top three labels, score gap and optional 3 × 3 local grid |
+| Targeted change | RemoteCLIP comparison for a supported subject | Before and after similarities and a signed 4 × 4 map |
+| Local reasoning | Optional Qwen3-VL, using the original question and up to two images | Interpretation and image preview |
+| Measurements | RGB statistics, green cover and changes, pixel difference and radar composite | Metrics and display-space image |
 | VQA | BLIP-VQA. `model_cache.py` prefers the fine-tuned `models/blip_vqa_rsvqa` checkpoint when present (and falls back with a warning if it fails to load); otherwise `Salesforce/blip-vqa-base`. | Input image |
 | Captioning | `Salesforce/blip-image-captioning-base`, deterministic generation; confidence is mean token-softmax probability. | Input image |
 | Grounding | Zero-shot CLIP (`openai/clip-vit-base-patch32`) cosine similarity over an image grid; best patch boxed, peak cosine is the confidence. Not a trained detector — a box is returned even if the object is absent. | Box overlay + `grid_scores` |
@@ -96,9 +94,9 @@ flowchart TD
 
 ## Training and evaluation (offline)
 
-- `scripts/train_rsvqa.py` — fine-tunes BLIP-VQA on RSVQA-LR (recorded run:
-  2k subset, image-held-out split 1,609/391, vision encoder frozen). A
-  full-data path exists but no full-data run is recorded yet.
+- `scripts/train_mobile.py` trains the EuroSAT RGB network for the browser distribution.
+- `scripts/evaluate_scenes.py` compares two scene retrieval models on matched validation samples.
+- `scripts/train_rsvqa.py` fine-tunes BLIP-VQA on RSVQA-LR. The full-release V2 run supersedes the archived 2k subset.
 - `scripts/train_optical_sar.py` — trains the fusion model on BigEarthNet
   (recorded run: 4,206 train / 500 validation; see the training-command
   discrepancy note in [../evaluation/README.md](../evaluation/README.md)).

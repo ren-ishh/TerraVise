@@ -8,22 +8,22 @@ from importlib.util import find_spec
 from io import BytesIO
 from pathlib import Path
 from threading import BoundedSemaphore, Lock
-from urllib.parse import parse_qs
 from time import perf_counter
 from typing import Any
+from urllib.parse import parse_qs
 
 from fastapi import FastAPI, File, Form, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
-from starlette.exceptions import HTTPException as StarletteHTTPException
-from starlette.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from PIL import Image
+from starlette.concurrency import run_in_threadpool
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from agent.region import parse_region, crop
-from agent.tools import reasoning, remote, scenes
+from agent.questions import answer_matches_type, canonical_question
+from agent.region import crop, parse_region
 from agent.router import TOOL_EXAMPLES, Route, route_query
-from agent.questions import canonical_question, answer_matches_type
+from agent.tools import reasoning, remote, scenes
 from agent.tools.measurements import METHODS, measure
 from agent.tools.model_cache import get_active_blip_vqa_model_id, model_capability_flags
 from agent.tools.paired_image import (
@@ -206,14 +206,29 @@ async def health() -> dict[str, Any]:
             return find_spec(name) is not None
         except (ImportError, ValueError):
             return False
+
     ai = all(available(name) for name in ("transformers", "torch", "torchvision"))
     flags = model_capability_flags()
     fusion = flags["optical_sar_fusion_checkpoint"]
-    return {"status": "ok", "service": "TerraVise", "ai_dependencies": ai,
-            "fusion_checkpoint": fusion, "models": flags,
-            "capabilities": {"qwen_local":reasoning.enabled(), "remote_clip_cached": remote.cached(), "scene": ai and available("open_clip"), "vqa": ai, "captioning": ai, "grounding": ai,
-                "change_detection": ai, "optical_sar": ai and fusion,
-                "semantic_router": available("sentence_transformers"), "geotiff": available("rasterio")}}
+    return {
+        "status": "ok",
+        "service": "TerraVise",
+        "ai_dependencies": ai,
+        "fusion_checkpoint": fusion,
+        "models": flags,
+        "capabilities": {
+            "qwen_local": reasoning.enabled(),
+            "remote_clip_cached": remote.cached(),
+            "scene": ai and remote.available(),
+            "vqa": ai,
+            "captioning": ai,
+            "grounding": ai,
+            "change_detection": ai,
+            "optical_sar": ai and fusion,
+            "semantic_router": available("sentence_transformers"),
+            "geotiff": available("rasterio"),
+        },
+    }
 
 
 @app.post("/api/preview")
@@ -293,10 +308,15 @@ async def ask(
     t0 = perf_counter()
     query = query.strip()
     if not query:
-        return JSONResponse({"error": "Enter a question about the uploaded image."}, status_code=400)
+        return JSONResponse(
+            {"error": "Enter a question about the uploaded image."}, status_code=400
+        )
 
     if len(query) > MAX_QUERY_CHARS:
-        return JSONResponse({"error": f"Question must be at most {MAX_QUERY_CHARS} characters."}, status_code=413)
+        return JSONResponse(
+            {"error": f"Question must be at most {MAX_QUERY_CHARS} characters."},
+            status_code=413,
+        )
     field_error = await _upload_field_error(request)
     if field_error:
         return JSONResponse({"error": field_error}, status_code=422)
@@ -308,14 +328,22 @@ async def ask(
     second_modality = modality2 if modality2 is not None else modality_b
     if not first_image and second_image:
         return JSONResponse({"error": "Provide the first image."}, status_code=422)
-    if task not in {"auto","scene"} and task not in METHODS and task not in TOOL_EXAMPLES:
+    if (
+        task not in {"auto", "scene"}
+        and task not in METHODS
+        and task not in TOOL_EXAMPLES
+    ):
         return JSONResponse({"error": "Unknown analysis tool."}, status_code=422)
     uploads = [upload for upload in (first_image, second_image) if upload is not None]
-    modalities = [first_modality.strip()] + ([second_modality.strip()] if second_image is not None else [])
+    modalities = [first_modality.strip()] + (
+        [second_modality.strip()] if second_image is not None else []
+    )
     try:
         box = parse_region(region) if region is not None else None
     except ValueError:
-        return JSONResponse({"error": "Select a valid rectangle inside the image."},status_code=422)
+        return JSONResponse(
+            {"error": "Select a valid rectangle inside the image."}, status_code=422
+        )
     return await run_in_threadpool(locked_analyze, task, query, uploads, modalities, t0, box)
 
 
@@ -334,15 +362,15 @@ def analyze(task, query, uploads, modalities, t0, box=None):
         contents.append(content)
         files.append(NamedBytesIO(content, upload.filename or "image"))
     route = route_query(query) if task == "auto" else Route(task, 1.0, {}, "manual")
-    # Prefer the domain classifier for broad scene requests when its weights
+    # Prefer the domain classifier for broad scene requests when its dependencies
     # are present. Explicit tool selection and specific VQA prompts take priority.
     if (
         task == "auto"
         and scenes.is_overview(query, route)
         and not reasoning.enabled()
-        and remote.cached()
+        and remote.available()
     ):
-        route = Route("scene", 1.0, {"scene":1.0}, "explicit-specialist")
+        route = Route("scene", 1.0, {"scene": 1.0}, "explicit-specialist")
     validation = validate_inputs(files, route.task, modalities)
     if not validation.ok:
         return JSONResponse({"error": validation.message}, status_code=422)
@@ -350,15 +378,20 @@ def analyze(task, query, uploads, modalities, t0, box=None):
     originals = files
     selection = None
     if box is not None:
-        if len(files)!=1 or modalities[0].lower()!="optical":
-            return JSONResponse({"error":"Focus supports one optical image."},status_code=422)
+        if len(files) != 1 or modalities[0].lower() != "optical":
+            return JSONResponse(
+                {"error": "Focus supports one optical image."}, status_code=422
+            )
         try:
-            content,pixels = crop(contents[0],files[0].name,box)
-        except (ValueError,OSError):
-            return JSONResponse({"error":"Choose an area at least 8 pixels wide and high."},status_code=422)
-        contents=[content]
-        files=[NamedBytesIO(content,"focus.png")]
-        selection={"normalized_xyxy":box,"source_xyxy":pixels}
+            content, pixels = crop(contents[0], files[0].name, box)
+        except (ValueError, OSError):
+            return JSONResponse(
+                {"error": "Choose an area at least 8 pixels wide and high."},
+                status_code=422,
+            )
+        contents = [content]
+        files = [NamedBytesIO(content, "focus.png")]
+        selection = {"normalized_xyxy": box, "source_xyxy": pixels}
     target = None
     model_prompt = None
     warnings = list(validation.warnings)
@@ -367,10 +400,12 @@ def analyze(task, query, uploads, modalities, t0, box=None):
             result = measure(route.task, files, modalities)
             model_used = METHODS[route.task]
         elif route.task == "scene":
-            result = scenes.scene_report(load_rgb(contents[0],files[0].name))
+            result = scenes.scene_report(load_rgb(contents[0], files[0].name))
             model_used = None if result.get("inference_skipped") else remote.MODEL
-        elif reasoning.enabled() and (route.task == "vqa" or
-                (task == "auto" and route.task in {"captioning","change_detection"})):
+        elif reasoning.enabled() and (
+            route.task == "vqa"
+            or (task == "auto" and route.task in {"captioning", "change_detection"})
+        ):
             model_prompt = query
             result = reasoning.answer(files, query)
             model_used = reasoning.MODEL
@@ -381,28 +416,51 @@ def analyze(task, query, uploads, modalities, t0, box=None):
             model_used = get_active_blip_vqa_model_id()
             if result.get("scene_context"):
                 short = result["answer"].strip()
-                result["answer"] = short[:1].upper() + short[1:].rstrip(".") + ".\n" + result["scene_context"]
-                warnings.append("The additional scene ranking uses RemoteCLIP. The token score applies only to the short VQA response.")
+                result["answer"] = (
+                    f"BLIP suggests “{short.rstrip('.')}”.\n"
+                    f"RemoteCLIP compares the wider scene. {result['scene_context']}"
+                )
+                warnings.append(
+                    "The additional scene ranking uses RemoteCLIP. The token score applies only to the short VQA response."
+                )
             if result.get("context_unavailable"):
-                warnings.append("The additional scene ranking could not load. Only the short answer is available.")
+                warnings.append(
+                    "The additional scene ranking could not load. Only the short answer is available."
+                )
             if question.answer_type == "count":
-                warnings.append("The model estimates counts directly. It does not detect and count individual objects. Use Focus area to check smaller sections.")
-            warnings.append("VQA token likelihood is not answer accuracy; verify findings against the image.")
+                warnings.append(
+                    "The model estimates counts directly. It does not detect and count individual objects. Use Focus area to check smaller sections."
+                )
+            warnings.append(
+                "VQA token likelihood is not answer accuracy; verify findings against the image."
+            )
             if model_used == "Salesforce/blip-vqa-base":
-                warnings.append("The fine-tuned satellite VQA checkpoint is not loaded; using the general-image model.")
+                warnings.append(
+                    "The fine-tuned satellite VQA checkpoint is not loaded; using the general-image model."
+                )
             if not answer_matches_type(result["answer"], question.answer_type):
                 result = dict(result)
                 result["answer"] = (
                     "The model could not give a direct "
-                    + ("yes/no answer." if question.answer_type == "presence" else
-                       "numeric count." if question.answer_type == "count" else
-                       "rural/urban classification." if question.answer_type == "rural_urban" else "answer.")
+                    + (
+                        "yes/no answer."
+                        if question.answer_type == "presence"
+                        else "numeric count."
+                        if question.answer_type == "count"
+                        else "rural/urban classification."
+                        if question.answer_type == "rural_urban"
+                        else "answer."
+                    )
                     + " No result can be verified for this question."
                 )
                 result["confidence"] = None
-                result["confidence_definition"] = "No usable answer was generated; no answer score reported."
+                result["confidence_definition"] = (
+                    "No usable answer was generated; no answer score reported."
+                )
                 result["answer_status"] = "uncertain"
-                warnings.append("The generated response did not match the requested answer type.")
+                warnings.append(
+                    "The generated response did not match the requested answer type."
+                )
         elif route.task == "captioning":
             result = caption_image(contents[0], files[0].name)
             model_used = "Salesforce/blip-image-captioning-base"
@@ -410,20 +468,26 @@ def analyze(task, query, uploads, modalities, t0, box=None):
             result = ground_query(contents[0], files[0].name, query)
             model_used = "openai/clip-vit-base-patch32 · zero-shot patch similarity"
         elif route.task == "change_detection":
-            if task == "auto" and remote.cached():
+            if task == "auto" and remote.available():
                 target = scenes.change_target(query)
             if target:
                 result = scenes.targeted_change(files, target)
                 model_used = remote.MODEL
             else:
-                result = compare_changes(contents[0], files[0].name, contents[1], files[1].name)
+                result = compare_changes(
+                    contents[0], files[0].name, contents[1], files[1].name
+                )
                 model_used = "openai/clip-vit-base-patch32 · feature difference"
         else:
-            result = fuse_optical_sar(contents[0], files[0].name, contents[1], files[1].name, modalities)
+            result = fuse_optical_sar(
+                contents[0], files[0].name, contents[1], files[1].name, modalities
+            )
             model_used = "BigEarthNet optical-SAR fusion checkpoint"
     except ImportError:
         return JSONResponse(
-            {"error": "AI dependencies are not installed. Run: pip install -r requirements-ai.txt"},
+            {
+                "error": "AI dependencies are not installed. Run: pip install -r requirements-ai.txt"
+            },
             status_code=503,
         )
     except (OSError, RuntimeError):
@@ -436,19 +500,33 @@ def analyze(task, query, uploads, modalities, t0, box=None):
         )
     except ValueError:
         return JSONResponse(
-            {"error": "Unable to process this input. Check image dimensions and question length."},
+            {
+                "error": "Unable to process this input. Check image dimensions and question length."
+            },
             status_code=422,
         )
     except Exception:
         logger.exception("Analysis failed")
-        return JSONResponse({"error": "Analysis failed. Check the server log for details."}, status_code=500)
+        return JSONResponse(
+            {"error": "Analysis failed. Check the server log for details."},
+            status_code=500,
+        )
 
-    if model_used != reasoning.MODEL and not target and route.task in {"captioning", "change_detection", "optical_sar"}:
-        warnings.append("This specialist is not question-conditioned; the result describes the scene or pair, not a targeted question.")
+    if (
+        model_used != reasoning.MODEL
+        and not target
+        and route.task in {"captioning", "change_detection", "optical_sar"}
+    ):
+        warnings.append(
+            "This specialist is not question-conditioned; the result describes the scene or pair, not a targeted question."
+        )
     status = result.get("status", "completed")
     if status == "blocked":
         model_used = None
-    inputs = [{"index": i, "name": Path(f.name).name, "modality": modalities[i]} for i, f in enumerate(originals)]
+    inputs = [
+        {"index": i, "name": Path(f.name).name, "modality": modalities[i]}
+        for i, f in enumerate(originals)
+    ]
     trace = make_trace(
         route.task,
         model_used,
@@ -458,7 +536,10 @@ def analyze(task, query, uploads, modalities, t0, box=None):
         result["answer"],
         route.scores,
         route.method,
-        warnings=warnings, query=query, inputs=inputs, status=status,
+        warnings=warnings,
+        query=query,
+        inputs=inputs,
+        status=status,
         latency_ms=(perf_counter() - t0) * 1000,
     )
     if selection:
