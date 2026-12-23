@@ -20,6 +20,8 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from PIL import Image
 
+from agent.region import parse_region, crop
+from agent.tools import reasoning, remote, scenes
 from agent.router import TOOL_EXAMPLES, Route, route_query
 from agent.questions import canonical_question, answer_matches_type
 from agent.tools.measurements import METHODS, measure
@@ -209,7 +211,7 @@ async def health() -> dict[str, Any]:
     fusion = flags["optical_sar_fusion_checkpoint"]
     return {"status": "ok", "service": "TerraVise", "ai_dependencies": ai,
             "fusion_checkpoint": fusion, "models": flags,
-            "capabilities": {"vqa": ai, "captioning": ai, "grounding": ai,
+            "capabilities": {"qwen_local":reasoning.enabled(), "remote_clip_cached": remote.cached(), "scene": ai and available("open_clip"), "vqa": ai, "captioning": ai, "grounding": ai,
                 "change_detection": ai, "optical_sar": ai and fusion,
                 "semantic_router": available("sentence_transformers"), "geotiff": available("rasterio")}}
 
@@ -278,6 +280,7 @@ async def ask(
     request: Request,
     query: str = Form(...),
     task: str = Form("auto"),
+    region: str | None = Form(None),
     image_a: UploadFile | None = File(default=None),
     image_b: UploadFile | None = File(default=None),
     modality_a: str = Form(default="Optical"),
@@ -305,19 +308,23 @@ async def ask(
     second_modality = modality2 if modality2 is not None else modality_b
     if not first_image and second_image:
         return JSONResponse({"error": "Provide the first image."}, status_code=422)
-    if task != "auto" and task not in METHODS and task not in TOOL_EXAMPLES:
+    if task not in {"auto","scene"} and task not in METHODS and task not in TOOL_EXAMPLES:
         return JSONResponse({"error": "Unknown analysis tool."}, status_code=422)
     uploads = [upload for upload in (first_image, second_image) if upload is not None]
     modalities = [first_modality.strip()] + ([second_modality.strip()] if second_image is not None else [])
-    return await run_in_threadpool(locked_analyze, task, query, uploads, modalities, t0)
+    try:
+        box = parse_region(region) if region is not None else None
+    except ValueError:
+        return JSONResponse({"error": "Select a valid rectangle inside the image."},status_code=422)
+    return await run_in_threadpool(locked_analyze, task, query, uploads, modalities, t0, box)
 
 
-def locked_analyze(task, query, uploads, modalities, t0):
+def locked_analyze(task, query, uploads, modalities, t0, box=None):
     with _INFERENCE_LOCK:
-        return analyze(task, query, uploads, modalities, t0)
+        return analyze(task, query, uploads, modalities, t0, box)
 
 
-def analyze(task, query, uploads, modalities, t0):
+def analyze(task, query, uploads, modalities, t0, box=None):
     files: list[NamedBytesIO] = []
     contents: list[bytes] = []
     for upload in uploads:
@@ -327,21 +334,59 @@ def analyze(task, query, uploads, modalities, t0):
         contents.append(content)
         files.append(NamedBytesIO(content, upload.filename or "image"))
     route = route_query(query) if task == "auto" else Route(task, 1.0, {}, "manual")
+    # Prefer the domain classifier for broad scene requests when its weights
+    # are present. Explicit tool selection and specific VQA prompts take priority.
+    if (
+        task == "auto"
+        and scenes.is_overview(query, route)
+        and not reasoning.enabled()
+        and remote.cached()
+    ):
+        route = Route("scene", 1.0, {"scene":1.0}, "explicit-specialist")
     validation = validate_inputs(files, route.task, modalities)
     if not validation.ok:
         return JSONResponse({"error": validation.message}, status_code=422)
 
+    originals = files
+    selection = None
+    if box is not None:
+        if len(files)!=1 or modalities[0].lower()!="optical":
+            return JSONResponse({"error":"Focus supports one optical image."},status_code=422)
+        try:
+            content,pixels = crop(contents[0],files[0].name,box)
+        except (ValueError,OSError):
+            return JSONResponse({"error":"Choose an area at least 8 pixels wide and high."},status_code=422)
+        contents=[content]
+        files=[NamedBytesIO(content,"focus.png")]
+        selection={"normalized_xyxy":box,"source_xyxy":pixels}
+    target = None
     model_prompt = None
     warnings = list(validation.warnings)
     try:
         if route.task in METHODS:
             result = measure(route.task, files, modalities)
             model_used = METHODS[route.task]
+        elif route.task == "scene":
+            result = scenes.scene_report(load_rgb(contents[0],files[0].name))
+            model_used = None if result.get("inference_skipped") else remote.MODEL
+        elif reasoning.enabled() and (route.task == "vqa" or
+                (task == "auto" and route.task in {"captioning","change_detection"})):
+            model_prompt = query
+            result = reasoning.answer(files, query)
+            model_used = reasoning.MODEL
         elif route.task == "vqa":
             question = canonical_question(query)
             model_prompt = question.model_prompt
             result = answer_question(contents[0], files[0].name, model_prompt)
             model_used = get_active_blip_vqa_model_id()
+            if result.get("scene_context"):
+                short = result["answer"].strip()
+                result["answer"] = short[:1].upper() + short[1:].rstrip(".") + ".\n" + result["scene_context"]
+                warnings.append("The additional scene ranking uses RemoteCLIP. The token score applies only to the short VQA response.")
+            if result.get("context_unavailable"):
+                warnings.append("The additional scene ranking could not load. Only the short answer is available.")
+            if question.answer_type == "count":
+                warnings.append("The model estimates counts directly. It does not detect and count individual objects. Use Focus area to check smaller sections.")
             warnings.append("VQA token likelihood is not answer accuracy; verify findings against the image.")
             if model_used == "Salesforce/blip-vqa-base":
                 warnings.append("The fine-tuned satellite VQA checkpoint is not loaded; using the general-image model.")
@@ -365,8 +410,14 @@ def analyze(task, query, uploads, modalities, t0):
             result = ground_query(contents[0], files[0].name, query)
             model_used = "openai/clip-vit-base-patch32 · zero-shot patch similarity"
         elif route.task == "change_detection":
-            result = compare_changes(contents[0], files[0].name, contents[1], files[1].name)
-            model_used = "openai/clip-vit-base-patch32 · feature difference"
+            if task == "auto" and remote.cached():
+                target = scenes.change_target(query)
+            if target:
+                result = scenes.targeted_change(files, target)
+                model_used = remote.MODEL
+            else:
+                result = compare_changes(contents[0], files[0].name, contents[1], files[1].name)
+                model_used = "openai/clip-vit-base-patch32 · feature difference"
         else:
             result = fuse_optical_sar(contents[0], files[0].name, contents[1], files[1].name, modalities)
             model_used = "BigEarthNet optical-SAR fusion checkpoint"
@@ -392,12 +443,12 @@ def analyze(task, query, uploads, modalities, t0):
         logger.exception("Analysis failed")
         return JSONResponse({"error": "Analysis failed. Check the server log for details."}, status_code=500)
 
-    if route.task in {"captioning", "change_detection", "optical_sar"}:
+    if model_used != reasoning.MODEL and not target and route.task in {"captioning", "change_detection", "optical_sar"}:
         warnings.append("This specialist is not question-conditioned; the result describes the scene or pair, not a targeted question.")
     status = result.get("status", "completed")
     if status == "blocked":
         model_used = None
-    inputs = [{"index": i, "name": Path(f.name).name, "modality": modalities[i]} for i, f in enumerate(files)]
+    inputs = [{"index": i, "name": Path(f.name).name, "modality": modalities[i]} for i, f in enumerate(originals)]
     trace = make_trace(
         route.task,
         model_used,
@@ -410,6 +461,15 @@ def analyze(task, query, uploads, modalities, t0):
         warnings=warnings, query=query, inputs=inputs, status=status,
         latency_ms=(perf_counter() - t0) * 1000,
     )
+    if selection:
+        trace["region"] = selection
+    if result.get("scene_context"):
+        trace["context_model"] = remote.MODEL
+        trace["context_revision"] = remote.REVISION
+    if model_used == remote.MODEL:
+        trace["model_revision"] = remote.REVISION
+    if target:
+        trace["target"] = target
     if model_prompt is not None:
         trace["model_prompt"] = model_prompt
     trace["modalities"] = modalities

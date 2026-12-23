@@ -1,6 +1,12 @@
 // The science tools share an upload contract but use different numbers of inputs.
 export const modes = {
   auto: ["Auto detect", "orbit", "Route a question to a specialist", 0],
+  scene: [
+    "Scene matches",
+    "layers-2",
+    "Rank aerial scene types and inspect local matches",
+    1,
+  ],
   statistics: [
     "Image statistics",
     "chart-no-axes-column",

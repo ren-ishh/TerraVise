@@ -1,0 +1,23 @@
+{
+  "dataset": "timm/resisc45",
+  "revision": "fe12fc5f1b7606543b0355eda392f1ddc54625c6",
+  "split": "validation",
+  "per_class": 5,
+  "total": 225,
+  "remote_revision": "db58b8873b15267f2b7ffe7e408a95ef5400469f",
+  "templates": [
+    "a satellite image of {}",
+    "an aerial photograph of {}",
+    "a remote sensing image of {}"
+  ],
+  "openai/clip-vit-base-patch32": {
+    "top_1": 135,
+    "top_3": 186
+  },
+  "MVRL/remote-clip-vit-base-patch32": {
+    "top_1": 147,
+    "top_3": 195
+  },
+  "remote_only_correct": 49,
+  "baseline_only_correct": 37
+}

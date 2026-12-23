@@ -129,6 +129,8 @@ def _explicit_route(task: str, method: str = "question-intent") -> Route:
 
 def route_query(query: str) -> Route:
     """Route with MiniLM cosine similarity, falling back to transparent keywords."""
+    if re.fullmatch(r"(?:please )?(?:classify (?:this |the )?(?:scene|image|land cover)|scene matches|scene analysis|analy[sz]e (?:this|the) (?:image|scene)|what (?:kind|type) of scene is this)[?.!]*", query.strip(), re.I):
+        return Route("scene", 1.0, {"scene":1.0}, "explicit-specialist")
     # Explicit measurement requests should not trigger a model download.
     for task, pattern in {
         "statistics": r"brightness|contrast|image statistics|mean rgb|luminance",
@@ -152,9 +154,12 @@ def route_query(query: str) -> Route:
     fusion = re.search(r"\b(?:sar|radar|both sensors|multispectral)\b", normalized_query)
     if fusion and re.search(r"\b(?:fuse|fusion|merge|combine|together|joint|both)\b", normalized_query):
         return _explicit_route("optical_sar", "explicit-specialist")
+    change_question = re.search(r"\b(?:changed|increased|decreased|expanded|disappeared|appeared|grown|shrunk|lost|gained)\b", normalized_query)
+    if change_question and re.match(r"^(?:has|have|did|which|where|how|what)\b", normalized_query):
+        return _explicit_route("change_detection", "explicit-specialist")
     if paired or re.match(r"^(?:compare|detect (?:the )?changes?|show (?:the )?differences)\b", normalized_query):
         return _explicit_route("change_detection", "explicit-specialist")
-    if re.match(r"^(?:where|highlight|locate|point out|mark|draw (?:a )?box|show (?:me )?where)\b", normalized_query):
+    if re.match(r"^(?:please |could you |can you )?(?:where|highlight|locate|point out|mark|draw (?:a )?box|show (?:me )?where)\b", normalized_query):
         return _explicit_route("grounding", "explicit-specialist")
     if re.match(
         r"^(?:(?:please |can you |could you |tell me |show me )?"
