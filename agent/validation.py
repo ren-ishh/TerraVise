@@ -17,8 +17,8 @@ from preprocessing.image_io import (
 
 SUPPORTED_EXTENSIONS = {".tif", ".tiff", ".png", ".jpg", ".jpeg"}
 GEOTIFF_EXTENSIONS = {".tif", ".tiff"}
-SINGLE_IMAGE_TASKS = {"vqa", "captioning", "grounding", "statistics", "green"}
-PAIRED_IMAGE_TASKS = {"change_detection", "optical_sar", "difference", "composite"}
+SINGLE_IMAGE_TASKS = {"scene", "vqa", "captioning", "grounding", "statistics", "green"}
+PAIRED_IMAGE_TASKS = {"change_detection", "optical_sar", "difference", "composite", "green_change"}
 SUPPORTED_TASKS = SINGLE_IMAGE_TASKS | PAIRED_IMAGE_TASKS
 SUPPORTED_MODALITIES = {"optical", "sar"}
 
@@ -44,6 +44,7 @@ _EXPECTED_PIL_FORMATS = {
 }
 
 _TASK_LABELS = {
+    "scene": "Scene matches",
     "statistics": "Image statistics", "green": "Green cover",
     "vqa": "VQA",
     "captioning": "Captioning",
@@ -79,7 +80,7 @@ def _validate_task_and_count(task: str, count: int) -> Validation | None:
                 False,
                 f"{_TASK_LABELS[task]} requires exactly 1 image; received {count}.",
             )
-    elif task in {"change_detection", "difference"} and count != 2:
+    elif task in {"change_detection", "difference", "green_change"} and count != 2:
         return Validation(False, "Change detection requires 2 images from different dates.")
     elif task in {"optical_sar", "composite"} and count != 2:
         return Validation(False, "Optical-SAR fusion requires 1 Optical image and 1 SAR image.")
@@ -112,7 +113,7 @@ def _validate_modalities(
                 False,
                 "Optical-SAR fusion requires 1 Optical image and 1 SAR image.",
             )
-    if task in {"vqa", "captioning", "grounding", "green", "change_detection"} and "sar" in selected:
+    if task in {"scene", "vqa", "captioning", "grounding", "green", "green_change", "change_detection"} and "sar" in selected:
         return Validation(False, "This tool requires optical imagery. Choose RGB statistics or pixel difference for SAR.")
     return None
 

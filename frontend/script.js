@@ -1,6 +1,9 @@
+import { quickReply, history as chatHistory, localChat } from "./dialogue.js";
+import { chooseArea, mark, cellRegion } from "./focus.js";
 import { scenes, modes, pages, measurements } from "./catalog.js";
 import { read, write, reports } from "./storage.js?v=20261223-review";
 
+const device = document.body.dataset.runtime === "device" ? await import("./device.js") : null;
 const $ = (s) => document.querySelector(s);
 const icon = (id) =>
   `<svg aria-hidden="true"><use href="assets/icons.svg#${id}"/></svg>`;
@@ -468,14 +471,16 @@ function card(s) {
  <span class="jump">${icon("arrow-up-right")}</span><strong>${s.title}</strong><span class="meta">${s.source} · ${s.date}</span></button>`;
 }
 function home() {
-  return `<div class="hero"><div class="eyebrow">${icon("satellite")} Earth observation</div>
+  return `<div class="hero"><div class="eyebrow">${icon("satellite")} ${device ? "On-device analysis" : "Earth observation"}</div>
  <h1>What would you like to explore?</h1>
  ${composer()}</div>
  <section class="examples"><div class="row"><h2>Try a sample</h2><a href="#library">View library ${icon("arrow-right")}</a></div>
  <div class="cards">${scenes.slice(0, 3).map(card).join("")}</div>
- <p class="credit">Imagery courtesy of NASA GIBS</p></section>`;
+ <p class="credit">Imagery courtesy of NASA GIBS${device ? " and EuroSAT" : ""}</p></section>`;
 }
 function disabled(task) {
+  if (task === "chat") return "";
+  if (task==="scene" && health?.capabilities?.scene===false) return "Needs image model dependencies";
   if (task === "optical_sar" && health?.fusion_checkpoint === false)
     return "Needs fusion checkpoint";
   if (
@@ -490,28 +495,51 @@ function attachmentRow(editable = true, items = attachments, turnId = null) {
   return `<div class="attachments">${items
     .map(
       (a, i) => `<div class="tile">
-  <button type="button" data-act="${turnId != null ? `zoom:${turnId}:${i}` : `zoom:${i}`}" title="Inspect ${esc(a.name)}"><img src="${a.src}" alt="${esc(a.name)}"></button>
+  <button type="button" data-act="${turnId != null ? `zoom:${turnId}:${i}` : `zoom:${i}`}" title="Inspect ${esc(a.name)}"><img src="${a.src}" alt="${esc(a.name)}">${mark(a.region)}</button>
   <div><strong>${items.length === 2 ? (i === 0 ? "A · " : "B · ") : ""}${esc(a.name)}</strong><em>${a.width} × ${a.height}</em>
   ${editable ? `<select data-mod="${i}" aria-label="Sensor for image ${i + 1}" ${busy || loading ? "disabled" : ""}><option>Optical</option><option ${a.modality === "SAR" ? "selected" : ""}>SAR</option></select>` : esc(a.modality)}</div>
   ${editable && !busy && !loading ? btn("remove:" + i, "x", "", "Remove " + a.name) : ""}</div>`,
     )
     .join("")}</div>`;
 }
+function quickTools(){
+  if (loading || busy || !attachments.length || attachments.some(a => a.modality !== "Optical")) return "";
+  if (attachments.length === 2) return `<div class="quick" aria-label="Compare images">
+    ${btn("quick:difference", "columns-2", "Pixel difference")}
+    ${btn("quick:green_change", "leaf", "Green cover change")}</div>`;
+  const a=attachments[0]
+  return `<div class="quick" aria-label="Image tools">
+    ${btn("focus","focus",a.region?"Edit focus":"Focus area")}
+    ${a.region?btn("unfocus","x","Full image"):""}
+    ${disabled("scene")?"":btn("quick:scene","layers-2","Scene matches")}
+    ${btn("quick:green","leaf","Green cover")}
+    ${btn("quick:statistics","chart-no-axes-column","Statistics")}
+    </div>`
+}
+function isChat() {
+  if (mode !== "auto") return mode === "chat";
+  if (!attachments.length) return true;
+  if (turns.length && /^(?:please )?(?:tell me more|explain (?:this|that|it|the result|the answer)(?: in (?:more detail|simple terms|simple words))?|what does (?:this|that|it) mean|why|summari[sz]e (?:that|the report))[.!?]*$/i.test(question.trim())) return true;
+  return !!quickReply(question,turns.at(-1)?.data.answer) &&
+    !/this (image|scene|photo)|what is visible|what can you see/i.test(question);
+}
 function composer() {
   const [name, glyph, desc, count] = modes[mode];
   const fixed =
     measurements.includes(mode) ||
-    ["change_detection", "captioning", "optical_sar"].includes(mode);
+    ["change_detection", "captioning", "optical_sar","scene"].includes(mode);
   return `<div class="composer glass">
  ${attachmentRow()}
+ ${mode === "chat" && attachments.length ? "<em>Chat uses previous text only. Your images stay attached for later.</em>" : quickTools()}
  ${loading ? '<p role="status">Preparing previews…</p>' : ""}
- <textarea id="question" rows="1" maxlength="2000" aria-label="${fixed ? "Optional report title" : "Analysis question"}" placeholder="${fixed ? "Optional report title…" : mode === "auto" ? "Ask a specific question or request a measurement…" : desc + "…"}" ${busy ? "disabled" : ""}></textarea>
+ <textarea id="question" rows="1" maxlength="2000" aria-label="${fixed ? "Optional report title" : "Analysis question"}" placeholder="${fixed ? "Optional report title…" : mode === "chat" ? "Write a message…" : mode === "auto" ? !attachments.length ? "Ask anything or add a satellite image…" : device ? "Try “Classify this scene” or “Map green cover”…" : "Ask a specific question or request a measurement…" : desc + "…"}" ${busy ? "disabled" : ""}></textarea>
  <div class="tools">
- ${attachments.length < 2 ? btn("add", "paperclip", attachments.length ? "Add another" : "Add image", "Attach PNG, JPEG or GeoTIFF", "attach") : ""}
+ ${attachments.length < 2 ? btn("add", "paperclip", attachments.length ? "Add another" : "Add image", device ? "Attach PNG or JPEG" : "Attach PNG, JPEG or GeoTIFF", "attach") : ""}
  <button class="mode" data-act="mode">${icon(glyph)}${name}${icon("chevron-down")}</button>
  ${busy ? btn("cancel", "x", "Stop") : btn("submit", "arrow-up", "", "Run analysis", "submit")}</div></div>
- ${busy ? '<p class="notice" role="status">Analyzing imagery… First model load can take a few minutes.</p>' : ""}
- ${error ? `<p class="notice warn" role="alert">${esc(error)}</p>` : disabled(mode) ? `<p class="notice">${disabled(mode)}. <a href="#guide">View setup</a></p>` : count ? `<p class="notice">${count === 2 ? (["composite", "optical_sar"].includes(mode) ? "One optical and one SAR image" : "Two aligned images · Before, then after") : "One image"} · ${desc}${fixed ? " · Text sets the report title; select Auto detect to ask a question" : ""}</p>` : ""}`;
+ ${busy ? `<p id="progress" class="notice" role="status">${isChat() ? "Writing a reply…" : "Analyzing imagery…" + (device ? "" : " First model load can take a few minutes.")}</p>` : ""}
+ ${!busy && !error && isChat() && !attachments.length && device && !turns.length ? '<p class="local-note">Chat runs on this device. Open-ended replies use a one-time 397 MB model download.</p>' : ""}
+ ${error ? `<p class="notice warn" role="alert">${esc(error)}</p>` : disabled(mode) ? `<p class="notice">${disabled(mode)}. <a href="#guide">View setup</a></p>` : count ? `<p class="notice">${count === 2 ? (["composite", "optical_sar"].includes(mode) ? "One optical and one SAR image" : "Two aligned images · Before, then after") : "One image"} · ${desc}${fixed ? " · Text sets the report title" : ""}</p>` : ""}`;
 }
 function library() {
   return `<p>Load a scene into Analysis or open a pair in Compare.</p>
@@ -577,6 +605,47 @@ function chatThread() {
  </div>
  <div class="chat-composer">${composer()}</div>`;
 }
+function rankedEvidence({ id, data }) {
+  const { rankings, regions } = data;
+  if (!rankings?.length) return "";
+  const scoreName = data.ranking_label || "Cosine similarity";
+  const local = regions?.length ? `<details>
+    <summary>Explore ${regions.length} local matches</summary>
+    <div class="region-grid">${regions.map((cell, i) =>
+      `<button type="button" data-act="cell:${id}:${i}">
+       <em>${esc(cell.position)}</em><strong>${esc(cell.label)}</strong>
+       <span>${Number(cell.score).toFixed(3)}</span></button>`).join("")}
+    </div>
+    <p>Select a square to inspect that area. Neighboring crops overlap for context.</p>
+    </details>` : "";
+  return `<section class="candidates">
+    <div class="row"><strong>Closest matches</strong><em>${esc(scoreName)}</em></div>
+    ${rankings.map(({label,score}) => `<div class="rank"><span>${esc(label)}</span>
+      <meter aria-label="${esc(label)}" value="${Number(score)}" min="${score < 0 ? -1 : 0}" max="1"></meter>
+      <b>${Number(score).toFixed(3)}</b></div>`).join("")}
+    ${local}</section>`;
+}
+function methodName(trace) {
+  if (trace.context_model) return trace.context_model.startsWith("tanganke/") ? "BLIP + RESISC45" : "BLIP + RemoteCLIP";
+  if (trace.model_used?.startsWith("tanganke/")) return "CLIP · RESISC45";
+  if (trace.model_used?.startsWith("MVRL/remote-clip")) return "RemoteCLIP";
+  return trace.model_used || "No inference";
+}
+function chatText(value) {
+  // Escape user/model text before adding a small set of safe inline styles.
+  return esc(value).replace(/\*\*([^*\n]+)\*\*/g, "<b>$1</b>")
+    .replace(/`([^`\n]+)`/g, "<code>$1</code>");
+}
+function chatTurn(r,saveBtn) {
+  const local=r.data.trace.model_used?.includes("Qwen3");
+  return `<section class="chat-turn result conversation" data-turn-id="${r.id}">
+    <div class="request"><p>${esc(r.question)}</p></div>
+    <article><div class="row"><strong>${icon("orbit")} TerraVise</strong>${saveBtn}</div>
+      <p class="answer">${chatText(r.data.answer)}</p>
+      <em>${local ? "Qwen3 · Check important facts" : "TerraVise guide"} · ${date(r.timestamp ?? r.id)}</em>
+      <div class="actions">${btn("copy:"+r.id,"copy","Copy answer")}${btn("export:"+r.id,"download","Download report")}${btn("edit:"+r.id,"square-pen","Reuse question")}</div>
+    </article></section>`;
+}
 function report(r) {
   const {
     trace,
@@ -595,12 +664,15 @@ function report(r) {
     "Toggle saved report",
     r.saved ? "selected" : "",
   );
+  if (task === "chat") return chatTurn(r,saveBtn);
   return `<section class="chat-turn result" data-turn-id="${r.id}">
  <div class="row"><div class="turn-heading"><h2>${modes[task][0]}</h2><time datetime="${new Date(ts).toISOString()}">${date(ts)}</time></div>${saveBtn}</div>
  <div class="request">${attachmentRow(false, r.inputs, r.id)}<p>${esc(r.question)}</p></div>
  <article class="glass panel">
- <div class="row"><h2>Findings</h2></div>
+ <div class="row"><h2>${r.data.answer_status==="uncertain"?"Inconclusive":"Findings"}</h2><em class="method">${esc(methodName(trace))}</em></div>
+ ${trace.region?`<em>Focus · ${trace.region.source_xyxy[2]-trace.region.source_xyxy[0]} × ${trace.region.source_xyxy[3]-trace.region.source_xyxy[1]} px · origin (${trace.region.source_xyxy.slice(0,2).join(", ")})</em>`:""}
  <p class="answer">${esc(answer)}</p>
+ ${rankedEvidence(r)}
  ${
    metrics
      ? `<div class="metrics">${Object.entries(metrics)
@@ -766,15 +838,20 @@ function modeList() {
    .join("")}</div>`;
 }
 function guide() {
+  if (device) return `<p>Add one or two PNG or JPEG images up to 25 MiB and 25 megapixels each. Images stay on this device. History saves previews and results in this browser unless disabled in Settings.</p>
+  <section class="glass panel"><h2>Choose a tool</h2><p>Auto detect recognizes requests like “Classify this scene” and “Measure brightness”. With no attachment, ask any text question. Open-ended chat loads Qwen3 on your device. It can use the last four turns of text. Open-ended image questions and GeoTIFFs require the server edition.</p>${modeList()}</section>
+  <section class="glass panel"><h2>Interpreting scene matches</h2><p>The ten labels come from <a href="assets/eurosat-license.txt">EuroSAT</a> by Helber and colleagues, using Copernicus Sentinel-2 imagery. Try a Sentinel-2 sample in the library. The small network classified 5,153 of 5,400 held-out tiles correctly. Results on other imagery may differ substantially.</p><p>Use square RGB tiles about 640 m across. The model always compares ten classes, so unrelated photos can receive high scores. MODIS samples illustrate color measurements at much larger scales.</p>
+  <p>Use Focus area to crop before measuring. Green cover change shows newly green pixels in mint and losses in pink. Align images before comparing them. Visible green measures color only, and differences in lighting or season can appear as changes.</p></section>`;
   return `<p>Drop, paste or attach up to two PNG, JPEG or GeoTIFF files. Each can be up to 25 MiB and 25 megapixels. Files go to the analysis server for preview and processing.</p>
  <div class="panel glass"><h2>Choose a tool</h2><p>Auto detect uses your question. Select a tool for a specific measurement or model. For fixed measurements and captions the question is an optional report label.</p>${modeList()}</div>
- <section class="glass panel"><h2>Reading the evidence</h2>
+ <section class="glass panel"><h2>Focus and scene matching</h2><p>Select an optical image, then choose Focus area to inspect a smaller part of the original. The outline applies to follow-up questions. Scene matches ranks 45 aerial categories with a fine-tuned CLIP model. RemoteCLIP supports comparisons between dates. The models download on first use. Scores compare labels and cannot establish the presence or count of objects. For aligned pairs, try “Has forest cover changed?” after the model is cached.</p><h2>Reading the evidence</h2>
  <p>Visible green is a color threshold, not NDVI. Pixel differences include changes in lighting. Compare aligned images at the same scale. Model scores have different meanings across tools. Verify all predictions against the original imagery.</p>
- <h2>Model setup</h2><p>On the server, install requirements-ai.txt for model inference. First use downloads public models. Fusion also requires models/optical_sar_fusion.pt. Image statistics, green cover and pixel difference work with the base installation.</p>
+ <h2>Model setup</h2><p>On the server, install requirements-ai.txt for vision models and requirements-chat.txt for open-ended chat. With no attachments, Auto detect accepts regular conversation. Select Chat to discuss a previous result using text only. First use downloads public models. Fusion also requires models/optical_sar_fusion.pt. Image statistics, green cover and pixel difference work with the base installation.</p>
  <a href="/docs">API documentation ${icon("arrow-up-right")}</a></section>`;
 }
 
 async function post(path, body, signal) {
+  if (device) return device.localPost(path, body, signal);
   const response = await fetch("/api/" + path, {
     method: "POST",
     body,
@@ -787,7 +864,7 @@ async function post(path, body, signal) {
 }
 async function preview(file, modality = "Optical") {
   if (!/\.(jpe?g|png|tiff?)$/i.test(file.name))
-    throw Error("Use a PNG, JPEG or GeoTIFF file.");
+    throw Error(device ? "Use a PNG or JPEG file." : "Use a PNG, JPEG or GeoTIFF file.");
   if (file.size > 25 * 1024 * 1024)
     throw Error("Each image can be up to 25 MiB.");
   const body = new FormData();
@@ -834,6 +911,8 @@ async function attach(files, scene) {
       ),
     );
     attachments = [...before, ...next];
+    if (mode === "chat") mode = "auto";
+    if (attachments.length>1) attachments=attachments.map(a=>({...a,region:null}));
     if (scene) {
       // Single-image samples suggest a measurement in Auto, rather than
       // silently treating a newly typed question as a report title.
@@ -881,7 +960,10 @@ async function storeReport(r) {
 }
 async function run() {
   const count = modes[mode][3];
-  error = !attachments.length
+  const chat = isChat();
+  error = chat && !question.trim()
+    ? "Write a message to start a conversation."
+    : !chat && !attachments.length
     ? "Attach an image or select a sample below."
     : count && attachments.length !== count
       ? `This tool requires ${count === 2 ? "two images" : "one image"}.`
@@ -890,7 +972,7 @@ async function run() {
         : disabled(mode);
   if (
     !error &&
-    ["vqa", "grounding", "green", "captioning", "change_detection"].includes(
+    ["scene","vqa", "grounding", "green", "green_change", "captioning", "change_detection"].includes(
       mode,
     ) &&
     attachments.some((a) => a.modality === "SAR")
@@ -909,9 +991,11 @@ async function run() {
   }
   const query = question.trim() || modes[mode][2];
   const body = new FormData();
-  body.append("task", mode);
+  body.append("task", chat ? "chat" : mode);
   body.append("query", query);
-  attachments.forEach((a, i) => {
+  if(chat)body.append("history",JSON.stringify(chatHistory(turns)));
+  if(!chat && attachments.length===1 && attachments[0].region) body.append("region",JSON.stringify(attachments[0].region));
+  if (!chat) attachments.forEach((a, i) => {
     body.append("image" + (i + 1), a.file);
     body.append("modality" + (i + 1), a.modality);
   });
@@ -919,13 +1003,23 @@ async function run() {
   draw();
   request = new AbortController();
   try {
-    const data = await post("ask", body, request.signal);
+    const update=(text,stream=false)=>{
+      const node=$("#progress");
+      if(node){
+        node.textContent=text;
+        node.classList.toggle("stream",stream);
+        if (stream) node.scrollTop=node.scrollHeight;
+      }
+    };
+    const data = chat && device
+      ? await localChat(query,turns,request.signal,update)
+      : await post("ask", body, request.signal);
     if (!data.evidence_image && data.trace.task_detected === "optical_sar")
       throw Error(data.answer);
     const now = Date.now();
     const id = Math.max(now, ...turns.map(t => t.id + 1), ...(records.length ? [records[0].id + 1] : []));
     const chatId = turns[0]?.chatId ?? turns[0]?.id ?? id;
-    const inputs = attachments.map(({ file, ...rest }) => rest);
+    const inputs = chat ? [] : attachments.map(({ file, ...rest }) => rest);
     const turn = {
       data,
       question: query,
@@ -940,13 +1034,14 @@ async function run() {
     turns.push(turn);
     scrollTurnId = turn.id;
     question = "";
+    if (mode !== "chat") mode = "auto";
     if (profile.history) await storeReport(turn);
-    notify(modes[data.trace.task_detected][0] + " complete", turn.id);
+    if (!chat) notify(modes[data.trace.task_detected][0] + " complete", turn.id);
   } catch (e) {
     if (e.name !== "AbortError") {
       error = e.message;
-      notify("Analysis failed. Check your inputs and tool selection.");
-    } else error = "Stopped waiting. Server processing may continue.";
+      if (!chat) notify("Analysis failed. Check your inputs and tool selection.");
+    } else error = device ? "Analysis stopped." : "Stopped waiting. Server processing may continue.";
   } finally {
     busy = false;
     if (["analysis", "compare", "history", "analytics", "saved"].includes(view))
@@ -954,6 +1049,13 @@ async function run() {
   }
 }
 async function check(show = false) {
+  if (device) {
+    health = device.health;
+    $("#status").textContent = "On device";
+    $("#status").className = "online";
+    if (show) modal("On-device edition", '<p>Chat and image analysis run on this device. Open-ended chat downloads Qwen3 once and can use the last four turns of text. Scene matching loads a small EuroSAT classifier on first use. Open-ended visual questions require the full server app.</p><a href="#guide">Field guide</a>');
+    return;
+  }
   const previous = health?.status;
   try {
     const res = await fetch("/api/health", {
@@ -972,7 +1074,7 @@ async function check(show = false) {
   if (show)
     modal(
       "System status",
-      `<p>${online ? "Analysis API connected" : "Could not reach the server."}</p>${online ? `<p>AI packages · ${health.ai_dependencies ? "Installed" : "Unavailable"}<br>Fusion checkpoint · ${health.fusion_checkpoint ? "Present" : "Unavailable"}</p><em>Public model weights load on first use.</em>` : ""}<div class="actions">${btn("health", "refresh-cw", "Check again")}<a href="#guide">Field guide</a></div>`,
+      `<p>${online ? "Analysis API connected" : "Could not reach the server."}</p>${online ? `<p>AI packages · ${health.ai_dependencies ? "Installed" : "Unavailable"}<br>Chat · ${health.capabilities?.chat?"Qwen3":"Guide only"}<br>RESISC45 · ${health.capabilities?.scene_classifier_cached?"Cached":health.capabilities?.scene?"Loads on demand":"Unavailable"}<br>RemoteCLIP · ${health.capabilities?.remote_clip_cached?"Cached":health.capabilities?.scene?"Loads on demand":"Unavailable"}<br>Local Qwen3-VL · ${health.capabilities?.qwen_local?"Configured":"Off"}<br>Fusion checkpoint · ${health.fusion_checkpoint ? "Present" : "Unavailable"}</p><em>Public model weights load on first use.</em>` : ""}<div class="actions">${btn("health", "refresh-cw", "Check again")}<a href="#guide">Field guide</a></div>`,
     );
 }
 function reset() {
@@ -1001,6 +1103,9 @@ async function action(code) {
     (busy || loading) &&
     [
       "new",
+      "quick",
+      "focus",
+      "cell",
       "sample",
       "submit",
       "add",
@@ -1032,7 +1137,7 @@ async function action(code) {
       }
       if (key === "edit" && target) {
         question = target.question;
-        mode = "auto";
+        mode = target.data.trace.task_detected==="chat"?"chat":"auto";
       }
       error = "";
       if (view !== "analysis") go("analysis");
@@ -1044,6 +1149,34 @@ async function action(code) {
     }
     case "close":
       dialog.close();
+      break;
+    case "cell": {
+      const region = cellRegion(item, Number(sub));
+      const source = item.inputs[0];
+      const active = attachments.length === 1 && attachments[0].modality === "Optical"
+        && attachments[0].src === source.src && attachments[0].name === source.name
+        && attachments[0].width === source.width && attachments[0].height === source.height;
+      if (!active) {
+        modal("Local match", `<div class="selection"><img src="${source.src}" alt="${esc(source.name)}">${mark(region)}</div><p>Reattach the original image to analyze this area.</p>`, "region-dialog");
+        break;
+      }
+      chooseArea(dialog, modal, { ...source, region }, box => {
+        attachments[0].region = box;
+        error = "";
+        draw();
+        $(".chat-composer").scrollIntoView({block:"end"});
+      });
+      break;
+    }
+    case "focus":
+      chooseArea(dialog,modal,attachments[0],box=>{attachments[0].region=box;error="";draw()})
+      break;
+    case "unfocus":
+      attachments[0].region=null;draw();break;
+    case "quick":
+      mode=arg; question=modes[arg][2]; error="";
+      await run()
+
       break;
     case "mode": {
       modal("Analysis tool", modeList());
@@ -1072,7 +1205,7 @@ async function action(code) {
           if (!dialog.open || !listEl.isConnected) return;
         }
       }
-      if (question.startsWith(modes[mode][2] + " · ")) question = "";
+      if (scenes.some(scene=>question===modes[scene.task][2]+" · "+scene.title)) question = "";
       mode = arg;
       error = "";
       if (view === "analysis") {
@@ -1089,14 +1222,14 @@ async function action(code) {
       const file = document.createElement("input");
       file.type = "file";
       file.multiple = attachments.length === 0;
-      file.accept = ".jpg,.jpeg,.png,.tif,.tiff";
+      file.accept = device ? ".jpg,.jpeg,.png" : ".jpg,.jpeg,.png,.tif,.tiff";
       file.onchange = () => attach(file.files);
       file.click();
       break;
     }
     case "remove":
       attachments.splice(id, 1);
-      if (question.startsWith(modes[mode][2] + " · ")) question = "";
+      if (scenes.some(scene=>question===modes[scene.task][2]+" · "+scene.title)) question = "";
       if (!attachments.length) mode = "auto";
       error = "";
       draw();

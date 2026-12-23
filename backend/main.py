@@ -8,20 +8,24 @@ from importlib.util import find_spec
 from io import BytesIO
 from pathlib import Path
 from threading import BoundedSemaphore, Lock
-from urllib.parse import parse_qs
 from time import perf_counter
 from typing import Any
+from urllib.parse import parse_qs
 
 from fastapi import FastAPI, File, Form, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
-from starlette.exceptions import HTTPException as StarletteHTTPException
-from starlette.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from PIL import Image
+from starlette.concurrency import run_in_threadpool
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from agent import conversation
+from agent.tools.explain import short_answer
+from agent.questions import answer_matches_type, canonical_question
+from agent.region import crop, parse_region
 from agent.router import TOOL_EXAMPLES, Route, route_query
-from agent.questions import canonical_question, answer_matches_type
+from agent.tools import landuse, reasoning, remote, scenes
 from agent.tools.measurements import METHODS, measure
 from agent.tools.model_cache import get_active_blip_vqa_model_id, model_capability_flags
 from agent.tools.paired_image import (
@@ -47,7 +51,19 @@ app = FastAPI(title="TerraVise", version="0.1.0")
 
 
 _CACHEABLE_SUFFIXES = frozenset(
-    {".css", ".js", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".ico", ".woff", ".woff2"}
+    {
+        ".css",
+        ".js",
+        ".png",
+        ".jpg",
+        ".jpeg",
+        ".gif",
+        ".svg",
+        ".webp",
+        ".ico",
+        ".woff",
+        ".woff2",
+    }
 )
 _STATIC_MAX_AGE = 604800  # one week
 
@@ -128,7 +144,10 @@ class _ResponseHeadersMiddleware:
 
         async def send_with_headers(message: dict) -> None:
             if message["type"] == "http.response.start":
-                set_cache = cache_control is not None and message["status"] in (200, 304)
+                set_cache = cache_control is not None and message["status"] in (
+                    200,
+                    304,
+                )
                 strip = managed | ({b"cache-control"} if set_cache else set())
                 headers = [
                     (name, value)
@@ -204,14 +223,31 @@ async def health() -> dict[str, Any]:
             return find_spec(name) is not None
         except (ImportError, ValueError):
             return False
+
     ai = all(available(name) for name in ("transformers", "torch", "torchvision"))
     flags = model_capability_flags()
     fusion = flags["optical_sar_fusion_checkpoint"]
-    return {"status": "ok", "service": "TerraVise", "ai_dependencies": ai,
-            "fusion_checkpoint": fusion, "models": flags,
-            "capabilities": {"vqa": ai, "captioning": ai, "grounding": ai,
-                "change_detection": ai, "optical_sar": ai and fusion,
-                "semantic_router": available("sentence_transformers"), "geotiff": available("rasterio")}}
+    return {
+        "status": "ok",
+        "service": "TerraVise",
+        "ai_dependencies": ai,
+        "fusion_checkpoint": fusion,
+        "models": flags,
+        "capabilities": {
+            "chat": conversation.available(),
+            "scene_classifier_cached": landuse.cached(),
+            "qwen_local": reasoning.enabled(),
+            "remote_clip_cached": remote.cached(),
+            "scene": ai,
+            "vqa": ai,
+            "captioning": ai,
+            "grounding": ai,
+            "change_detection": ai,
+            "optical_sar": ai and fusion,
+            "semantic_router": available("sentence_transformers"),
+            "geotiff": available("rasterio"),
+        },
+    }
 
 
 @app.post("/api/preview")
@@ -232,7 +268,9 @@ def render_preview(image, modality):
         rgb = load_rgb(content, file.name, modality=modality)
         width, height = rgb.size
         rgb.thumbnail((768, 768))
-        return JSONResponse({"src": _image_data_url(rgb), "width": width, "height": height})
+        return JSONResponse(
+            {"src": _image_data_url(rgb), "width": width, "height": height}
+        )
     except (ValueError, OSError):
         return JSONResponse({"error": "Unable to decode image."}, status_code=422)
 
@@ -254,9 +292,7 @@ async def _upload_field_error(request: Request) -> str | None:
     except Exception:
         return None  # FastAPI already parsed the body; don't mask its result.
     fields = [
-        name
-        for name, value in form.multi_items()
-        if getattr(value, "filename", None)
+        name for name, value in form.multi_items() if getattr(value, "filename", None)
     ]
     unknown = [name for name in fields if name not in _UPLOAD_FIELDS]
     if unknown:
@@ -278,6 +314,8 @@ async def ask(
     request: Request,
     query: str = Form(...),
     task: str = Form("auto"),
+    region: str | None = Form(None),
+    history: str | None = Form(None),
     image_a: UploadFile | None = File(default=None),
     image_b: UploadFile | None = File(default=None),
     modality_a: str = Form(default="Optical"),
@@ -290,10 +328,13 @@ async def ask(
     t0 = perf_counter()
     query = query.strip()
     if not query:
-        return JSONResponse({"error": "Enter a question about the uploaded image."}, status_code=400)
+        return JSONResponse({"error": "Enter a question or message."}, status_code=400)
 
     if len(query) > MAX_QUERY_CHARS:
-        return JSONResponse({"error": f"Question must be at most {MAX_QUERY_CHARS} characters."}, status_code=413)
+        return JSONResponse(
+            {"error": f"Question must be at most {MAX_QUERY_CHARS} characters."},
+            status_code=413,
+        )
     field_error = await _upload_field_error(request)
     if field_error:
         return JSONResponse({"error": field_error}, status_code=422)
@@ -303,21 +344,104 @@ async def ask(
     second_image = image2 or image_b
     first_modality = modality1 if modality1 is not None else modality_a
     second_modality = modality2 if modality2 is not None else modality_b
+    if task == "chat" or (
+        task == "auto"
+        and not first_image
+        and not second_image
+        and conversation.quick_reply(query) != conversation.CONFIG["replies"]["imagery"]
+    ):
+        if first_image or second_image or region is not None:
+            return JSONResponse(
+                {
+                    "error": "Text chat accepts only messages. Choose an image tool for attachments."
+                },
+                status_code=422,
+            )
+        try:
+            previous = conversation.context(history)
+        except ValueError:
+            return JSONResponse(
+                {"error": "Use up to four question and answer pairs for history."},
+                status_code=422,
+            )
+        return await run_in_threadpool(chat_response, query, previous, t0)
     if not first_image and second_image:
         return JSONResponse({"error": "Provide the first image."}, status_code=422)
-    if task != "auto" and task not in METHODS and task not in TOOL_EXAMPLES:
+    if (
+        task not in {"auto", "scene"}
+        and task not in METHODS
+        and task not in TOOL_EXAMPLES
+    ):
         return JSONResponse({"error": "Unknown analysis tool."}, status_code=422)
     uploads = [upload for upload in (first_image, second_image) if upload is not None]
-    modalities = [first_modality.strip()] + ([second_modality.strip()] if second_image is not None else [])
-    return await run_in_threadpool(locked_analyze, task, query, uploads, modalities, t0)
+    modalities = [first_modality.strip()] + (
+        [second_modality.strip()] if second_image is not None else []
+    )
+    try:
+        box = parse_region(region) if region is not None else None
+    except ValueError:
+        return JSONResponse(
+            {"error": "Select a valid rectangle inside the image."}, status_code=422
+        )
+    return await run_in_threadpool(
+        locked_analyze, task, query, uploads, modalities, t0, box
+    )
 
 
-def locked_analyze(task, query, uploads, modalities, t0):
+def chat_response(query, history, t0):
+    try:
+        with _INFERENCE_LOCK:
+            answer, model = conversation.reply(query, history)
+    except ImportError:
+        return JSONResponse(
+            {"error": "Install requirements-chat.txt to enable open-ended local chat."},
+            status_code=503,
+        )
+    except (OSError, ValueError, RuntimeError):
+        logger.exception("Chat model failed")
+        return JSONResponse(
+            {
+                "error": "Chat could not start. Check the model files or try a shorter message."
+            },
+            status_code=503,
+        )
+    trace = make_trace(
+        "chat",
+        model,
+        0,
+        None,
+        "passed",
+        answer,
+        {},
+        "manual",
+        query=query,
+        latency_ms=(perf_counter() - t0) * 1000,
+    )
+    trace["context_turns_supplied"] = len(history)
+    if model == conversation.MODEL:
+        trace["model_revision"] = conversation.REVISION
+    return JSONResponse(
+        {
+            "answer": answer,
+            "status": "completed",
+            "query": query,
+            "model_used": model,
+            "inputs": [],
+            "used_images": [],
+            "trace": trace,
+            "confidence": None,
+            "evidence_image": None,
+            "confidence_definition": "Text conversation. No image inference or accuracy score.",
+        }
+    )
+
+
+def locked_analyze(task, query, uploads, modalities, t0, box=None):
     with _INFERENCE_LOCK:
-        return analyze(task, query, uploads, modalities, t0)
+        return analyze(task, query, uploads, modalities, t0, box)
 
 
-def analyze(task, query, uploads, modalities, t0):
+def analyze(task, query, uploads, modalities, t0, box=None):
     files: list[NamedBytesIO] = []
     contents: list[bytes] = []
     for upload in uploads:
@@ -326,38 +450,124 @@ def analyze(task, query, uploads, modalities, t0):
             return JSONResponse({"error": "File exceeds 25 MiB."}, status_code=413)
         contents.append(content)
         files.append(NamedBytesIO(content, upload.filename or "image"))
-    route = route_query(query) if task == "auto" else Route(task, 1.0, {}, "manual")
+    subject = (
+        scenes.scene_subject(query) if task == "auto" and len(files) == 1 else None
+    )
+    if subject:
+        route = Route("scene", 1.0, {"scene": 1.0}, "explicit-specialist")
+    else:
+        route = route_query(query) if task == "auto" else Route(task, 1.0, {}, "manual")
+    # Prefer the domain classifier for broad scene requests when its dependencies
+    # are present. Explicit tool selection and specific VQA prompts take priority.
+    if (
+        task == "auto"
+        and scenes.is_overview(query, route)
+        and not reasoning.enabled()
+        and remote.available()
+    ):
+        route = Route("scene", 1.0, {"scene": 1.0}, "explicit-specialist")
     validation = validate_inputs(files, route.task, modalities)
     if not validation.ok:
         return JSONResponse({"error": validation.message}, status_code=422)
 
+    originals = files
+    selection = None
+    if box is not None:
+        if len(files) != 1 or modalities[0].lower() != "optical":
+            return JSONResponse(
+                {"error": "Focus supports one optical image."}, status_code=422
+            )
+        try:
+            content, pixels = crop(contents[0], files[0].name, box)
+        except (ValueError, OSError):
+            return JSONResponse(
+                {"error": "Choose an area at least 8 pixels wide and high."},
+                status_code=422,
+            )
+        contents = [content]
+        files = [NamedBytesIO(content, "focus.png")]
+        selection = {"normalized_xyxy": box, "source_xyxy": pixels}
+    target = None
     model_prompt = None
     warnings = list(validation.warnings)
     try:
         if route.task in METHODS:
             result = measure(route.task, files, modalities)
             model_used = METHODS[route.task]
+        elif route.task == "scene":
+            result = scenes.scene_report(
+                load_rgb(contents[0], files[0].name), download=True, subject=subject
+            )
+            target = subject
+            model_used = result.get("scene_model")
+            if result.get("scene_fallback"):
+                warnings.append(
+                    "The fine-tuned scene model was unavailable. RemoteCLIP supplied this ranking instead."
+                )
+        elif reasoning.enabled() and (
+            route.task == "vqa"
+            or (task == "auto" and route.task in {"captioning", "change_detection"})
+        ):
+            model_prompt = query
+            result = reasoning.answer(files, query)
+            model_used = reasoning.MODEL
         elif route.task == "vqa":
             question = canonical_question(query)
             model_prompt = question.model_prompt
             result = answer_question(contents[0], files[0].name, model_prompt)
             model_used = get_active_blip_vqa_model_id()
-            warnings.append("VQA token likelihood is not answer accuracy; verify findings against the image.")
+            result["short_answer"] = result["answer"]
+            if result.get("scene_context"):
+                short = result["answer"].strip()
+                result["answer"] = (
+                    f"BLIP suggests “{short.rstrip('.')}”.\n"
+                    f"Across the wider scene, the separate land-use model found the following. {result['scene_context']}"
+                )
+                warnings.append(
+                    "The token score applies only to the short visual answer."
+                )
+            if result.get("context_unavailable"):
+                warnings.append(
+                    "The scene ranking could not load. The response uses the visual question model alone."
+                )
+            if question.answer_type == "count":
+                warnings.append(
+                    "The model estimates counts directly. It does not detect and count individual objects. Use Focus area to check smaller sections."
+                )
+            warnings.append(
+                "VQA token likelihood is not answer accuracy; verify findings against the image."
+            )
             if model_used == "Salesforce/blip-vqa-base":
-                warnings.append("The fine-tuned satellite VQA checkpoint is not loaded; using the general-image model.")
+                warnings.append(
+                    "The fine-tuned satellite VQA checkpoint is not loaded; using the general-image model."
+                )
             if not answer_matches_type(result["answer"], question.answer_type):
                 result = dict(result)
                 result["answer"] = (
                     "The model could not give a direct "
-                    + ("yes/no answer." if question.answer_type == "presence" else
-                       "numeric count." if question.answer_type == "count" else
-                       "rural/urban classification." if question.answer_type == "rural_urban" else "answer.")
+                    + (
+                        "yes/no answer."
+                        if question.answer_type == "presence"
+                        else "numeric count."
+                        if question.answer_type == "count"
+                        else "rural/urban classification."
+                        if question.answer_type == "rural_urban"
+                        else "answer."
+                    )
                     + " No result can be verified for this question."
                 )
                 result["confidence"] = None
-                result["confidence_definition"] = "No usable answer was generated; no answer score reported."
+                result["confidence_definition"] = (
+                    "No usable answer was generated; no answer score reported."
+                )
                 result["answer_status"] = "uncertain"
-                warnings.append("The generated response did not match the requested answer type.")
+                warnings.append(
+                    "The generated response did not match the requested answer type."
+                )
+            elif not result.get("scene_context") and (
+                question.answer_type == "count" or len(result["answer"].split()) <= 3
+            ):
+                result["answer"] = short_answer(question, result["short_answer"])
         elif route.task == "captioning":
             result = caption_image(contents[0], files[0].name)
             model_used = "Salesforce/blip-image-captioning-base"
@@ -365,14 +575,26 @@ def analyze(task, query, uploads, modalities, t0):
             result = ground_query(contents[0], files[0].name, query)
             model_used = "openai/clip-vit-base-patch32 · zero-shot patch similarity"
         elif route.task == "change_detection":
-            result = compare_changes(contents[0], files[0].name, contents[1], files[1].name)
-            model_used = "openai/clip-vit-base-patch32 · feature difference"
+            if task == "auto" and remote.available():
+                target = scenes.change_target(query)
+            if target:
+                result = scenes.targeted_change(files, target)
+                model_used = remote.MODEL
+            else:
+                result = compare_changes(
+                    contents[0], files[0].name, contents[1], files[1].name
+                )
+                model_used = "openai/clip-vit-base-patch32 · feature difference"
         else:
-            result = fuse_optical_sar(contents[0], files[0].name, contents[1], files[1].name, modalities)
+            result = fuse_optical_sar(
+                contents[0], files[0].name, contents[1], files[1].name, modalities
+            )
             model_used = "BigEarthNet optical-SAR fusion checkpoint"
     except ImportError:
         return JSONResponse(
-            {"error": "AI dependencies are not installed. Run: pip install -r requirements-ai.txt"},
+            {
+                "error": "AI dependencies are not installed. Run: pip install -r requirements-ai.txt"
+            },
             status_code=503,
         )
     except (OSError, RuntimeError):
@@ -385,19 +607,33 @@ def analyze(task, query, uploads, modalities, t0):
         )
     except ValueError:
         return JSONResponse(
-            {"error": "Unable to process this input. Check image dimensions and question length."},
+            {
+                "error": "Unable to process this input. Check image dimensions and question length."
+            },
             status_code=422,
         )
     except Exception:
         logger.exception("Analysis failed")
-        return JSONResponse({"error": "Analysis failed. Check the server log for details."}, status_code=500)
+        return JSONResponse(
+            {"error": "Analysis failed. Check the server log for details."},
+            status_code=500,
+        )
 
-    if route.task in {"captioning", "change_detection", "optical_sar"}:
-        warnings.append("This specialist is not question-conditioned; the result describes the scene or pair, not a targeted question.")
+    if (
+        model_used != reasoning.MODEL
+        and not target
+        and route.task in {"captioning", "change_detection", "optical_sar"}
+    ):
+        warnings.append(
+            "This specialist is not question-conditioned; the result describes the scene or pair, not a targeted question."
+        )
     status = result.get("status", "completed")
     if status == "blocked":
         model_used = None
-    inputs = [{"index": i, "name": Path(f.name).name, "modality": modalities[i]} for i, f in enumerate(files)]
+    inputs = [
+        {"index": i, "name": Path(f.name).name, "modality": modalities[i]}
+        for i, f in enumerate(originals)
+    ]
     trace = make_trace(
         route.task,
         model_used,
@@ -407,16 +643,39 @@ def analyze(task, query, uploads, modalities, t0):
         result["answer"],
         route.scores,
         route.method,
-        warnings=warnings, query=query, inputs=inputs, status=status,
+        warnings=warnings,
+        query=query,
+        inputs=inputs,
+        status=status,
         latency_ms=(perf_counter() - t0) * 1000,
     )
+    if selection:
+        trace["region"] = selection
+    if result.get("scene_context"):
+        trace["context_model"] = result["scene_model"]
+        trace["context_revision"] = (
+            landuse.REVISION
+            if result["scene_model"] == landuse.MODEL
+            else remote.REVISION
+        )
+    if model_used == landuse.MODEL:
+        trace["model_revision"] = landuse.REVISION
+    if model_used == remote.MODEL:
+        trace["model_revision"] = remote.REVISION
+    if target:
+        trace["target"] = target
     if model_prompt is not None:
         trace["model_prompt"] = model_prompt
     trace["modalities"] = modalities
     trace["tool_confidence"] = result.get("confidence")
     trace["tool_confidence_definition"] = result.get("confidence_definition")
     report = {key: value for key, value in result.items() if key != "evidence_image"}
-    report.update({key: trace[key] for key in ("status", "query", "inputs", "used_images", "model_used")})
+    report.update(
+        {
+            key: trace[key]
+            for key in ("status", "query", "inputs", "used_images", "model_used")
+        }
+    )
     report["trace"] = trace
     report["evidence_image"] = _image_data_url(result.get("evidence_image"))
     return JSONResponse(report)

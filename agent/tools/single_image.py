@@ -10,8 +10,8 @@ from typing import Any
 import numpy as np
 from PIL import Image, ImageDraw
 
-from preprocessing.image_io import ImageSource, load_rgb
 from agent.tools.model_cache import load_blip_models, load_clip_model
+from preprocessing.image_io import ImageSource, load_rgb
 
 VQA_CONFIDENCE_DEFINITION = "Mean softmax probability across generated BLIP-VQA answer tokens."
 CAPTION_CONFIDENCE_DEFINITION = (
@@ -120,13 +120,30 @@ def answer_question(data: bytes, filename: str, question: str) -> dict[str, Any]
     """Backend-compatible VQA wrapper returning a PIL image for API PNG serialization."""
     image = load_rgb(data, filename)
     answer, confidence = _execute_vqa(image, question)
-    return {
+    result = {
         "answer": answer,
         "confidence": confidence,
         "confidence_definition": VQA_CONFIDENCE_DEFINITION,
         "evidence_image": image,
         "status": "completed",
     }
+    if question == "What is visible in this image?" and min(image.size)>=64:
+        from agent.tools import landuse, remote, scenes
+        if landuse.cached() or remote.cached():
+            try:
+                context = scenes.scene_report(image.copy())
+            except (ImportError, OSError, RuntimeError, ValueError):
+                result["context_unavailable"] = True
+                return result
+            if context.get("rankings"):
+                result["scene_context"] = context["answer"]
+                result["scene_model"] = context["scene_model"]
+                result["answer_status"] = context["answer_status"]
+                result["confidence_definition"] += " " + context["confidence_definition"]
+                result["rankings"] = context["rankings"]
+                result["regions"] = context["regions"]
+                result["evidence_image"] = context["evidence_image"]
+    return result
 
 
 def run_captioning(
@@ -428,10 +445,21 @@ def ground_query(data: bytes, filename: str, query: str, grid_size: int = 8) -> 
         raise ValueError("Query must be a non-empty string.")
     image = load_rgb(data, filename)
     result = _grounding_result(image, cleaned_query, grid_size)
+    scores = np.asarray(result["grid_scores"])
+    row, col = np.unravel_index(scores.argmax(), scores.shape)
+    unclear = result["box_xyxy"] is None or result["confidence"] == 0
+    answer = (
+        "No distinct positive match stands out for this query." if unclear else
+        f"The closest visual match is in row {row + 1}, column {col + 1} from the top left. "
+        "Check the highlighted patch against the original image."
+    )
     return {
-        "answer": ("No patch stands out for this query." if result["box_xyxy"] is None else f"Most relevant patch highlighted for: {cleaned_query}"),
+        "answer": answer,
+        "answer_status": "uncertain" if unclear else "candidate",
+        "metrics": {"Search grid": f"{scores.shape[0]} × {scores.shape[1]}",
+                    "Median similarity": f"{np.median(scores):.3f}"},
         "confidence": result["confidence"],
-        "confidence_definition": GROUNDING_CONFIDENCE_DEFINITION,
+        "confidence_definition": GROUNDING_CONFIDENCE_DEFINITION + " A high rank alone does not confirm presence.",
         "evidence_image": result["overlay"],
         "box_xyxy": result["box_xyxy"],
         "box_normalized": result["box_normalized"],

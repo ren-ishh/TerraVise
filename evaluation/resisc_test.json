@@ -1,0 +1,192 @@
+{
+  "dataset": "tanganke/resisc45",
+  "revision": "5c484982a196dcb501b8e79c6cf4680dc6f2ccdf",
+  "split": "test",
+  "total": 6300,
+  "model": "tanganke/clip-vit-base-patch32_resisc45",
+  "model_revision": "24dc3a3a4f1eda0090829d399edcda9963f462a2",
+  "correct": 5994,
+  "top3": 6263,
+  "by_class": {
+    "airplane": {
+      "correct": 167,
+      "total": 169
+    },
+    "airport": {
+      "correct": 158,
+      "total": 162
+    },
+    "baseball diamond": {
+      "correct": 121,
+      "total": 123
+    },
+    "basketball court": {
+      "correct": 126,
+      "total": 134
+    },
+    "beach": {
+      "correct": 128,
+      "total": 130
+    },
+    "bridge": {
+      "correct": 138,
+      "total": 140
+    },
+    "chaparral": {
+      "correct": 132,
+      "total": 132
+    },
+    "church": {
+      "correct": 125,
+      "total": 143
+    },
+    "circular farmland": {
+      "correct": 141,
+      "total": 146
+    },
+    "cloud": {
+      "correct": 156,
+      "total": 159
+    },
+    "commercial area": {
+      "correct": 125,
+      "total": 140
+    },
+    "dense residential": {
+      "correct": 135,
+      "total": 144
+    },
+    "desert": {
+      "correct": 140,
+      "total": 146
+    },
+    "forest": {
+      "correct": 141,
+      "total": 146
+    },
+    "freeway": {
+      "correct": 111,
+      "total": 118
+    },
+    "golf course": {
+      "correct": 121,
+      "total": 122
+    },
+    "ground track field": {
+      "correct": 124,
+      "total": 127
+    },
+    "harbor": {
+      "correct": 141,
+      "total": 142
+    },
+    "industrial area": {
+      "correct": 130,
+      "total": 140
+    },
+    "intersection": {
+      "correct": 126,
+      "total": 130
+    },
+    "island": {
+      "correct": 133,
+      "total": 139
+    },
+    "lake": {
+      "correct": 124,
+      "total": 131
+    },
+    "meadow": {
+      "correct": 122,
+      "total": 130
+    },
+    "medium residential": {
+      "correct": 130,
+      "total": 147
+    },
+    "mobile home park": {
+      "correct": 159,
+      "total": 164
+    },
+    "mountain": {
+      "correct": 113,
+      "total": 115
+    },
+    "overpass": {
+      "correct": 142,
+      "total": 150
+    },
+    "palace": {
+      "correct": 116,
+      "total": 140
+    },
+    "parking lot": {
+      "correct": 134,
+      "total": 135
+    },
+    "railway": {
+      "correct": 130,
+      "total": 140
+    },
+    "railway station": {
+      "correct": 132,
+      "total": 154
+    },
+    "rectangular farmland": {
+      "correct": 126,
+      "total": 135
+    },
+    "river": {
+      "correct": 142,
+      "total": 153
+    },
+    "roundabout": {
+      "correct": 131,
+      "total": 134
+    },
+    "runway": {
+      "correct": 132,
+      "total": 143
+    },
+    "sea ice": {
+      "correct": 148,
+      "total": 151
+    },
+    "ship": {
+      "correct": 134,
+      "total": 135
+    },
+    "snowberg": {
+      "correct": 157,
+      "total": 159
+    },
+    "sparse residential": {
+      "correct": 124,
+      "total": 130
+    },
+    "stadium": {
+      "correct": 135,
+      "total": 142
+    },
+    "storage tank": {
+      "correct": 135,
+      "total": 137
+    },
+    "tennis court": {
+      "correct": 140,
+      "total": 144
+    },
+    "terrace": {
+      "correct": 118,
+      "total": 127
+    },
+    "thermal power station": {
+      "correct": 142,
+      "total": 154
+    },
+    "wetland": {
+      "correct": 109,
+      "total": 118
+    }
+  }
+}
