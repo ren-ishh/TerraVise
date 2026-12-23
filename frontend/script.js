@@ -27,6 +27,8 @@ const profile = {
 };
 let events = read("events", []),
   records = [],
+  turns = [],
+  scrollTurnId = null,
   health,
   view,
   current,
@@ -132,8 +134,31 @@ function render() {
 }
 function draw() {
   if (view === "analysis") {
-    content.className = current ? "wrap result" : "home";
-    content.innerHTML = current ? report(current) : home();
+    const prevThread = $("#chat-thread");
+    const prevScroll = prevThread ? prevThread.scrollTop : 0;
+    content.className = turns.length ? "wrap chat-view" : "home";
+    content.innerHTML = turns.length ? chatThread() : home();
+    const nextThread = $("#chat-thread");
+    if (nextThread) {
+      if (scrollTurnId != null) {
+        const added = nextThread.querySelector(
+          `[data-turn-id="${scrollTurnId}"]`,
+        );
+        scrollTurnId = null;
+        if (added) {
+          added.scrollIntoView({
+            behavior:
+              profile.reduced ||
+              matchMedia("(prefers-reduced-motion: reduce)").matches
+                ? "auto"
+                : "smooth",
+            block: "start",
+          });
+        }
+      } else if (prevThread) {
+        nextThread.scrollTop = prevScroll;
+      }
+    }
     const input = $("#question");
     if (input) {
       input.value = question;
@@ -178,11 +203,11 @@ function disabled(task) {
     return "Needs AI dependencies";
   return "";
 }
-function attachmentRow(editable = true, items = attachments) {
+function attachmentRow(editable = true, items = attachments, turnId = null) {
   return `<div class="attachments">${items
     .map(
       (a, i) => `<div class="tile">
-  <button data-act="zoom:${i}" title="Inspect ${esc(a.name)}"><img src="${a.src}" alt="${esc(a.name)}"></button>
+  <button type="button" data-act="${turnId != null ? `zoom:${turnId}:${i}` : `zoom:${i}`}" title="Inspect ${esc(a.name)}"><img src="${a.src}" alt="${esc(a.name)}"></button>
   <div><strong>${items.length === 2 ? (i === 0 ? "A · " : "B · ") : ""}${esc(a.name)}</strong><em>${a.width} × ${a.height}</em>
   ${editable ? `<select data-mod="${i}" aria-label="Sensor for image ${i + 1}" ${busy || loading ? "disabled" : ""}><option>Optical</option><option ${a.modality === "SAR" ? "selected" : ""}>SAR</option></select>` : esc(a.modality)}</div>
   ${editable && !busy && !loading ? btn("remove:" + i, "x", "", "Remove " + a.name) : ""}</div>`,
@@ -244,7 +269,34 @@ function compare() {
    .map(card)
    .join("")}</div></section>`;
 }
-function report(r) {
+function buildReportPayload(data, query, inputs) {
+  return {
+    ...data,
+    query,
+    inputs: inputs.map(({ src, ...meta }) => meta),
+  };
+}
+function normalizeTurn(r, live = false) {
+  const timestamp = r.timestamp ?? r.id;
+  return {
+    ...r,
+    chatId: r.chatId ?? r.id,
+    timestamp,
+    reportPayload:
+      r.reportPayload ?? buildReportPayload(r.data, r.question, r.inputs),
+    live,
+  };
+}
+function chatThread() {
+  return `<div class="chat-header row">
+  <div class="chat-title"><h1>Analysis chat</h1><em>${turns.length} ${turns.length === 1 ? "turn" : "turns"}</em></div>
+ </div>
+ <div id="chat-thread" class="chat-thread" role="log">
+  ${turns.map((r, i) => report(r, i)).join("")}
+ </div>
+ <div class="chat-composer">${composer()}</div>`;
+}
+function report(r, i = 0) {
   const {
     trace,
     metrics,
@@ -254,10 +306,19 @@ function report(r) {
     evidence_image: src,
   } = r.data;
   const task = trace.task_detected;
-  return `<div class="row"><h1>${modes[task][0]}</h1>${btn("save:" + r.id, "bookmark", r.saved ? "Saved" : "Save", "Toggle saved report", r.saved ? "selected" : "")}</div>
- <div class="request">${attachmentRow(false, r.inputs)}<p>${esc(r.question)}</p></div>
+  const ts = r.timestamp ?? r.id;
+  const saveBtn = btn(
+    "save:" + r.id,
+    "bookmark",
+    r.saved ? "Saved" : "Save",
+    "Toggle saved report",
+    r.saved ? "selected" : "",
+  );
+  return `<section class="chat-turn result" data-turn-id="${r.id}">
+ ${i === 0 ? `<div class="row"><div class="turn-heading"><h1>${modes[task][0]}</h1><time datetime="${new Date(ts).toISOString()}">${date(ts)}</time></div>${saveBtn}</div>` : ""}
+ <div class="request">${attachmentRow(false, r.inputs, r.id)}<p>${esc(r.question)}</p></div>
  <article class="glass panel">
- <div class="row"><h2>Findings</h2><em>${date(r.id)}</em></div>
+ <div class="row"><h2>Findings</h2><div class="row"><em>${date(ts)}</em>${i > 0 ? saveBtn : ""}</div></div>
  <p class="answer">${esc(answer)}</p>
  ${
    metrics
@@ -266,27 +327,47 @@ function report(r) {
          .join("")}</div>`
      : ""
  }
- ${src ? `<button class="evidence" data-act="evidence" aria-label="Inspect evidence"><img alt="Analysis evidence" src="${src}">${icon("maximize-2")}</button>` : ""}
+ ${src ? `<button type="button" class="evidence" data-act="evidence:${r.id}" aria-label="Inspect evidence"><img alt="Analysis evidence" src="${src}">${icon("maximize-2")}</button>` : ""}
  <p>${confidence != null && src ? `<strong>Model score · ${confidence.toFixed(3)}</strong> &nbsp;` : ""}${esc(definition)}</p>
  ${trace.warnings.map((w) => `<p class="warn">${esc(w)}</p>`).join("")}
  <details ${profile.trace ? "open" : ""}><summary>Execution trace · ${(trace.latency_ms / 1000).toFixed(2)} s</summary>
  <pre>${esc(JSON.stringify(trace, null, 2))}</pre></details>
- <div class="actions">${btn("copy", "copy", "Copy answer")}${btn("export", "download", "Report")}${src ? btn("png", "image", "Evidence") : ""}</div>
- </article><div class="actions">${btn("edit", "square-pen", r.live ? "Ask another question" : "Reuse question")}${btn("new", "plus", "New analysis")}</div>`;
+ <div class="actions">${btn("copy:" + r.id, "copy", "Copy answer")}${btn("export:" + r.id, "download", "Download Report (satquery_report.json)")}${src ? btn("png:" + r.id, "image", "Evidence") : ""}${btn("edit:" + r.id, "square-pen", "Reuse question")}</div>
+ </article></section>`;
+}
+function historyEntries() {
+  if (view === "saved") {
+    return records
+      .filter((r) => r.saved)
+      .map((r) => ({ primary: r, group: [r] }));
+  }
+  const map = new Map();
+  for (const r of records) {
+    const key = r.chatId ?? r.id;
+    if (!map.has(key)) map.set(key, []);
+    map.get(key).push(r);
+  }
+  return Array.from(map.values()).map((items) => {
+    const group = [...items].sort((a, b) => a.id - b.id);
+    return { primary: group[group.length - 1], group };
+  });
 }
 function list() {
   const saved = view === "saved";
-  const rows = records.filter((r) => !saved || r.saved);
+  const rows = historyEntries();
   return `<p>${saved ? "Bookmarked reports in this browser." : "Reports stored on this device. Original files are not retained."}</p>
  ${
    rows.length
      ? `<input id="search" type="search" placeholder="Search questions, filenames and findings" aria-label="Search reports">
  <div id="rows">${rows
-   .map(
-     (r) => `<div class="entry glass">
- <button data-act="open:${r.id}">${icon(modes[r.data.trace.task_detected][1])}<span><strong>${esc(r.question)}</strong><em>${modes[r.data.trace.task_detected][0]} · ${date(r.id)}</em></span></button>
- ${btn("save:" + r.id, "bookmark", "", "Toggle saved report", r.saved ? "selected" : "")}${btn("delete:" + r.id, "trash-2", "", "Delete report")}</div>`,
-   )
+   .map(({ primary: r, group }) => {
+     const lead = group[0];
+     const chatId = r.chatId ?? r.id;
+     const turnLabel = group.length > 1 ? `${group.length} turns · ` : "";
+     return `<div class="entry glass">
+ <button data-act="open:${r.id}">${icon(modes[r.data.trace.task_detected][1])}<span><strong>${esc(lead.question)}</strong><em>${turnLabel}${modes[r.data.trace.task_detected][0]} · ${date(r.id)}</em></span></button>
+ ${btn("save:" + r.id, "bookmark", "", "Toggle saved report", r.saved ? "selected" : "")}${btn(group.length > 1 ? "delete-chat:" + chatId : "delete:" + r.id, "trash-2", "", group.length > 1 ? "Delete conversation" : "Delete report")}</div>`;
+   })
    .join("")}</div><p id="empty" hidden>No matching reports</p>`
      : empty(
          saved
@@ -404,7 +485,7 @@ async function tiffCards() {
 }
 async function attach(files, scene) {
   if (loading || busy) return;
-  const before = scene || (current && view === "analysis") ? [] : attachments;
+  const before = scene ? [] : attachments;
   if (!scene && before.length + files.length > 2)
     return toast("Use at most two images. Remove one to replace it.");
   const start = view;
@@ -424,12 +505,7 @@ async function attach(files, scene) {
         ),
       ),
     );
-    if (current && view === "analysis") {
-      question = "";
-      mode = "auto";
-    }
     attachments = [...before, ...next];
-    current = null;
     if (scene) {
       // Single-image samples suggest a measurement in Auto, rather than
       // silently treating a newly typed question as a report title.
@@ -455,7 +531,7 @@ async function attach(files, scene) {
 function download(url, name) {
   const a = document.createElement("a");
   a.href = url;
-  a.download = "terravise-" + name;
+  a.download = name === "satquery_report.json" ? name : "terravise-" + name;
   a.click();
 }
 function fileExport(text, name, type) {
@@ -518,17 +594,29 @@ async function run() {
     const data = await post("ask", body, request.signal);
     if (!data.evidence_image && data.trace.task_detected === "optical_sar")
       throw Error(data.answer);
-    current = {
+    const now = Date.now();
+    const id = turns.some((t) => t.id === now)
+      ? turns[turns.length - 1].id + 1
+      : now;
+    const chatId = turns[0]?.chatId ?? turns[0]?.id ?? id;
+    const inputs = attachments.map(({ file, ...rest }) => rest);
+    const turn = {
       data,
       question: query,
-      id: Date.now(),
-      inputs: attachments.map(({ file, ...rest }) => rest),
+      id,
+      chatId,
+      timestamp: id,
+      inputs,
+      reportPayload: buildReportPayload(data, query, inputs),
       saved: false,
+      live: true,
     };
-    current.live = true;
-    if (profile.history) await storeReport(current);
-    notify(modes[data.trace.task_detected][0] + " complete", current.id);
-    window.scrollTo(0, 0);
+    current = turn;
+    turns.push(turn);
+    scrollTurnId = turn.id;
+    question = "";
+    if (profile.history) await storeReport(turn);
+    notify(modes[data.trace.task_detected][0] + " complete", turn.id);
   } catch (e) {
     if (e.name !== "AbortError") {
       error = e.message;
@@ -563,6 +651,8 @@ async function check(show = false) {
     );
 }
 function reset() {
+  turns = [];
+  scrollTurnId = null;
   attachments = [];
   mode = "auto";
   error = question = "";
@@ -576,10 +666,12 @@ function confirmation(label, act) {
   );
 }
 async function action(code) {
-  const [key, arg] = code.split(":");
+  const [key, arg, sub] = code.split(":");
   const id = Number(arg);
   const item =
-    records.find((r) => r.id === id) || (current?.id === id ? current : null);
+    turns.find((r) => r.id === id) ||
+    records.find((r) => r.id === id) ||
+    (current?.id === id ? current : null);
   if (
     (busy || loading) &&
     [
@@ -601,20 +693,25 @@ async function action(code) {
       reset();
       break;
     case "back":
-    case "edit":
-      if (current && !current.live && view !== "compare") attachments = [];
+    case "edit": {
+      const target = item || current;
+      if (target && !target.live && view !== "compare") attachments = [];
       if (key === "back" && current) {
         mode = "auto";
         question = "";
       }
-      if (key === "edit") {
-        question = current.live ? "" : current.question;
+      if (key === "edit" && target) {
+        question = target.question;
         mode = "auto";
       }
-      current = null;
       error = "";
-      go("analysis");
+      if (view !== "analysis") go("analysis");
+      else {
+        draw();
+        $("#question")?.focus();
+      }
       break;
+    }
     case "close":
       dialog.close();
       break;
@@ -625,7 +722,6 @@ async function action(code) {
       if (current && !current.live && view !== "compare") attachments = [];
       if (question.startsWith(modes[mode][2] + " · ")) question = "";
       mode = arg;
-      current = null;
       error = "";
       go("analysis");
       break;
@@ -661,22 +757,42 @@ async function action(code) {
       break;
     case "zoom":
     case "evidence": {
+      const turn = turns.find((r) => r.id === id) || current;
       const a =
         key === "zoom"
-          ? (view === "analysis" && current ? current.inputs : attachments)[id]
-          : { src: current.data.evidence_image, name: "Evidence" };
+          ? sub !== undefined
+            ? turn?.inputs[Number(sub)]
+            : attachments[id]
+          : { src: turn?.data?.evidence_image, name: "Evidence" };
+      if (!a?.src) return toast("Image no longer available.");
       modal(a.name, `<img src="${a.src}" alt="${esc(a.name)}">`, "viewer");
       break;
     }
     case "open":
       if (item) {
-        if (current?.id !== id) {
-          const stored = await reports("get", id);
-          if (!stored) return toast("Report no longer available.");
-          current = { ...stored, live: false };
+        const existing = turns.find((r) => r.id === id);
+        if (existing) {
+          current = existing;
+          scrollTurnId = existing.id;
+        } else {
+          const chatId = item.chatId ?? item.id;
+          const matching = records
+            .filter((r) => (r.chatId ?? r.id) === chatId)
+            .sort((a, b) => a.id - b.id);
+          const targets = matching.length ? matching : [item];
+          const loaded = (
+            await Promise.all(targets.map((m) => reports("get", m.id)))
+          )
+            .filter(Boolean)
+            .sort((a, b) => a.id - b.id)
+            .map((s) => normalizeTurn(s, false));
+          if (!loaded.length) return toast("Report no longer available.");
+          turns = loaded;
+          current = turns[turns.length - 1];
           attachments = [];
           question = "";
           mode = "auto";
+          scrollTurnId = view === "saved" ? id : current.id;
         }
         go("analysis");
       } else toast("Report no longer available.");
@@ -687,9 +803,12 @@ async function action(code) {
         confirmation("Remove saved report?", "erase:" + id);
         break;
       }
-      const full = current?.id === id ? current : await reports("get", id);
+      const turn = turns.find((r) => r.id === id);
+      const full =
+        turn || (current?.id === id ? current : await reports("get", id));
       if (!full) return toast("Report no longer available.");
       if (await storeReport({ ...full, saved })) {
+        if (turn) turn.saved = saved;
         if (current?.id === id) current.saved = saved;
         draw();
         toast(saved ? "Report saved" : "Removed from saved reports");
@@ -699,16 +818,47 @@ async function action(code) {
     case "delete":
       confirmation("Delete report?", "erase:" + id);
       break;
+    case "delete-chat":
+      confirmation("Delete conversation?", "erase-chat:" + id);
+      break;
     case "clear":
       confirmation("Delete all local reports?", "erase");
       break;
+    case "erase-chat": {
+      const targetIds = new Set(
+        records
+          .filter((r) => (r.chatId ?? r.id) === id)
+          .map((r) => r.id),
+      );
+      await Promise.all(Array.from(targetIds, (tid) => reports("delete", tid)));
+      records = records.filter((r) => !targetIds.has(r.id));
+      turns = turns.filter((t) => (t.chatId ?? t.id) !== id);
+      current = turns[turns.length - 1] ?? null;
+      if (!busy && !turns.length) {
+        attachments = [];
+        mode = "auto";
+        question = error = "";
+      }
+      events = events.filter((e) => !e.id || !targetIds.has(e.id));
+      persist("events", events);
+      badge();
+      dialog.close();
+      draw();
+      break;
+    }
     case "erase":
       if (arg) await reports("delete", id);
       else await reports("clear");
       records = records.filter((r) => arg && r.id !== id);
+      turns.forEach((t) => {
+        if (!arg || t.id === id) t.saved = false;
+      });
       if (!arg || current?.id === id) {
-        current = null;
-        if (!busy) {
+        if (!arg || !current?.live) {
+          turns = turns.filter((t) => arg && t.id !== id);
+          current = turns[turns.length - 1] ?? null;
+        }
+        if (!busy && !turns.length) {
           attachments = [];
           mode = "auto";
           question = error = "";
@@ -720,25 +870,24 @@ async function action(code) {
       dialog.close();
       draw();
       break;
-    case "copy":
-      await navigator.clipboard.writeText(current.data.answer);
+    case "copy": {
+      const turn = turns.find((r) => r.id === id) || current;
+      await navigator.clipboard.writeText(turn.data.answer);
       toast("Answer copied");
       break;
-    case "export":
+    }
+    case "export": {
+      const turn = turns.find((r) => r.id === id) || current;
+      const payload =
+        turn.reportPayload ??
+        buildReportPayload(turn.data, turn.question, turn.inputs);
       fileExport(
-        JSON.stringify(
-          {
-            ...current.data,
-            query: current.question,
-            inputs: current.inputs.map(({ src, ...meta }) => meta),
-          },
-          null,
-          2,
-        ),
-        current.id + ".json",
+        JSON.stringify(payload, null, 2),
+        "satquery_report.json",
         "application/json",
       );
       break;
+    }
     case "csv":
       fileExport(
         [
@@ -756,9 +905,11 @@ async function action(code) {
         "text/csv",
       );
       break;
-    case "png":
-      download(current.data.evidence_image, current.id + ".png");
+    case "png": {
+      const turn = turns.find((r) => r.id === id) || current;
+      download(turn.data.evidence_image, turn.id + ".png");
       break;
+    }
     case "health":
       await check(true);
       break;
@@ -777,7 +928,9 @@ async function action(code) {
           ? events
               .map((e) => {
                 const link =
-                  records.some((r) => r.id === e.id) || current?.id === e.id;
+                  records.some((r) => r.id === e.id) ||
+                  turns.some((r) => r.id === e.id) ||
+                  current?.id === e.id;
                 const text = `<span>${esc(e.message)}<em>${date(e.time)}</em></span>`;
                 return link
                   ? `<button class="option" data-act="open:${e.id}">${text}${icon("arrow-right")}</button>`
@@ -831,18 +984,19 @@ document.addEventListener("input", (e) => {
     $(".split").style.setProperty("--pos", el.value + "%");
   }
   if (el.id === "search") {
-    const rows = records.filter((r) => view === "history" || r.saved);
+    const rows = historyEntries();
+    const needle = el.value.toLowerCase();
     document.querySelectorAll(".entry").forEach((node, i) => {
-      const r = rows[i];
-      node.hidden = ![
-        r.question,
-        r.data.answer,
-        ...r.inputs.map((a) => a.name),
-        modes[r.data.trace.task_detected][0],
-      ]
+      const haystack = rows[i].group
+        .flatMap((r) => [
+          r.question,
+          r.data.answer,
+          ...r.inputs.map((a) => a.name),
+          modes[r.data.trace.task_detected][0],
+        ])
         .join(" ")
-        .toLowerCase()
-        .includes(el.value.toLowerCase());
+        .toLowerCase();
+      node.hidden = !haystack.includes(needle);
     });
     $("#empty").hidden = !!$(".entry:not([hidden])");
   }
