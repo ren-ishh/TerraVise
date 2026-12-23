@@ -5,14 +5,17 @@ installed Chromium executable. No model downloads or synthetic AI answers.
 """
 import os
 from shutil import which
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 
 URL = os.getenv("TERRAVISE_URL", "http://localhost:4000/")
 PREVIEW = "/preview/" in URL
 
 
 def act(page, key):
-    page.locator(f'[data-act="{key}"]:visible').first.click()
+    button = page.locator(f'[data-act="{key}"]:visible:not([inert] *)')
+    if key == "new" and button.count() == 0:
+        page.locator("#collapse").click()
+    button.first.click()
 
 
 def go(page, key):
@@ -50,10 +53,10 @@ with sync_playwright() as p:
     page.locator("#collapse").click()
     assert page.locator("#rail").get_attribute("aria-modal") == "true"
     assert page.evaluate("document.querySelector('main').inert")
-    assert page.evaluate("document.activeElement.id") == "drawer-close"
+    expect(page.locator("#drawer-close")).to_be_focused()
     page.keyboard.press("Escape")
     assert not page.evaluate("document.querySelector('main').inert")
-    assert page.evaluate("document.activeElement.id") == "collapse"
+    expect(page.locator("#collapse")).to_be_focused()
     page.locator("#collapse").click()
     page.locator('#rail a[href="#settings"]').click()
     page.wait_for_selector('body[data-view="settings"]')
@@ -75,6 +78,9 @@ with sync_playwright() as p:
     page.wait_for_selector(".selected")
     page.locator('#mobile-nav a[href="#history"]').click()
     page.wait_for_selector(".entry")
+    if not PREVIEW:
+        go(page, "analysis")
+        act(page, "new")
     go(page, "library")
     act(page, "sample:4")
     page.wait_for_selector(".split")
@@ -112,9 +118,10 @@ with sync_playwright() as p:
     act(page, "use:optical_sar")
     check_targets(page, ".tools button")
     no_overflow(page, 320)
+    page.locator("#question").blur()
     page.locator("#collapse").click()
     page.set_viewport_size({"width": 1024, "height": 768})
-    page.wait_for_function("!document.querySelector('main').inert")
+    expect(page.locator("main")).not_to_have_attribute("inert", "")
     assert page.locator("#rail").is_visible()
 
     assert not errors, errors

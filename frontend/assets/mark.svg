@@ -1,8 +1,53 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 52 48" fill="none">
-<defs><linearGradient id="sea" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#d5f6ff"/><stop offset="1" stop-color="#5896ff"/></linearGradient></defs>
-<g transform="rotate(-29 26 24)">
-<circle cx="26" cy="24" r="17" fill="url(#sea)"/>
-<path d="M9 23h34M11 16Q26 22 41 16M11 31Q26 37 41 31M26 7C14 12 14 36 26 41M26 7C38 12 38 36 26 41" stroke="#112d58" stroke-width="1.5"/>
-<path d="M8 19C-22 32 74 32 44 19" stroke="#0c172c" stroke-width="5"/>
-<path d="M8 19C-22 32 74 32 44 19" stroke="white" stroke-width="2.1" stroke-linecap="round"/>
-</g></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 56" fill="none">
+  <defs>
+    <linearGradient id="t-metal" x1="16" y1="10" x2="40" y2="48" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="58%" stop-color="#eef2f7" />
+      <stop offset="100%" stop-color="#cfd6e0" />
+    </linearGradient>
+    <mask id="t-stem-cut">
+      <rect width="64" height="56" fill="#ffffff" />
+      <g transform="rotate(-29 33 29)">
+        <path
+          d="M 7.5 29.2 C 15 39.2 51.5 39.2 58.6 28.4"
+          stroke="#000000"
+          stroke-width="6.4"
+          stroke-linecap="round"
+        />
+      </g>
+    </mask>
+    <mask id="orbit-orb-gap">
+      <rect width="64" height="56" fill="#ffffff" />
+      <g transform="rotate(-29 33 29)">
+        <circle cx="44.8" cy="34.4" r="5.3" fill="#000000" />
+      </g>
+    </mask>
+  </defs>
+
+  <g transform="rotate(-29 33 29)">
+    <path
+      d="M 7.2 28.6 C 14.5 17.6 52.4 17.2 58.6 28.4 C 52.2 20.6 15.2 21.2 7.2 28.6 Z"
+      fill="#f5f8fc"
+    />
+  </g>
+
+  <g mask="url(#t-stem-cut)">
+    <path
+      d="M 9.2 19.6 C 11 13.2 15 11 21 11 H 27.6 V 16.8 C 27.6 18.5 26.3 19.6 24.4 19.6 H 9.2 Z"
+      fill="url(#t-metal)"
+    />
+    <path
+      d="M 29.8 19.6 C 29.8 13.5 33.4 11 39 11 H 52.8 C 51 16.8 47.2 19.6 41.2 19.6 H 37.2 V 40.5 C 37.2 44.3 34.4 47.2 29.8 48.2 V 19.6 Z"
+      fill="url(#t-metal)"
+    />
+  </g>
+
+  <g transform="rotate(-29 33 29)">
+    <path
+      mask="url(#orbit-orb-gap)"
+      d="M 7.6 28.4 C 14.5 38.6 52.2 38.6 58.6 28.4 C 51.8 35.4 15.4 35.4 7.6 28.4 Z"
+      fill="#ffffff"
+    />
+    <circle cx="44.8" cy="34.4" r="3.6" fill="#ffffff" />
+  </g>
+</svg>

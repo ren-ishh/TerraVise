@@ -1,5 +1,5 @@
 import { scenes, modes, pages, measurements } from "./catalog.js";
-import { read, write, reports } from "./storage.js";
+import { read, write, reports } from "./storage.js?v=20261223-review";
 
 const $ = (s) => document.querySelector(s);
 const icon = (id) =>
@@ -27,6 +27,8 @@ const profile = {
 };
 let events = read("events", []),
   records = [],
+  turns = [],
+  scrollTurnId = null,
   health,
   view,
   current,
@@ -38,11 +40,27 @@ let events = read("events", []),
   error = "",
   timer,
   request,
-  comparePosition = 50;
+  comparePosition = 50,
+  lastNavRect = null,
+  navAnimations = [],
+  optionRects = new WeakMap();
 const content = $("#content"),
   dialog = $("#dialog"),
   mobile = matchMedia("(max-width: 820px)");
+const reducedMotion = () =>
+  profile.reduced || matchMedia("(prefers-reduced-motion: reduce)").matches;
 
+function syncRailAccessibility() {
+  const rail = $("#rail");
+  const open = mobile.matches
+    ? document.body.classList.contains("menu")
+    : !document.body.classList.contains("collapsed");
+  rail.inert = !open;
+  if (open) rail.removeAttribute("aria-hidden");
+  else rail.setAttribute("aria-hidden", "true");
+  $("#collapse").setAttribute("aria-expanded", String(open));
+  return open;
+}
 function setDrawer(open, restoreFocus = false) {
   const wasOpen = document.body.classList.contains("menu");
   open = open && mobile.matches;
@@ -59,10 +77,19 @@ function setDrawer(open, restoreFocus = false) {
     rail.removeAttribute("aria-modal");
     rail.setAttribute("aria-label", "Sidebar");
   }
-  $("#collapse").setAttribute("aria-expanded",
-    String(mobile.matches ? open : !document.body.classList.contains("collapsed")));
-  if (open && !wasOpen) $("#drawer-close")?.focus();
-  if (!open && wasOpen && restoreFocus) $("#collapse").focus();
+  if (!open && wasOpen && (restoreFocus || rail.contains(document.activeElement))) $("#collapse").focus();
+  syncRailAccessibility();
+  if (open && !wasOpen) {
+    positionNavIndicator({ animate: false });
+    $("#drawer-close")?.focus({ preventScroll: true });
+    // During a visibility transition, the browser can initially refuse focus.
+    const focusDrawer = () => {
+      if (document.body.classList.contains("menu") && !rail.contains(document.activeElement))
+        $("#drawer-close")?.focus({ preventScroll: true });
+    };
+    requestAnimationFrame(focusDrawer);
+    setTimeout(focusDrawer, 320);
+  }
 }
 
 function toast(message) {
@@ -92,12 +119,269 @@ function modal(title, html, cls = "") {
   dialog.setAttribute("aria-label", title);
   if (!dialog.open) dialog.showModal();
 }
-function nav() {
+function measureNavTarget() {
+  const rail = $("#rail");
+  const active = rail?.querySelector(
+    'nav a[aria-current="page"], .foot a[aria-current="page"]',
+  );
+  if (!rail || !active) return null;
+  const railRect = rail.getBoundingClientRect();
+  const linkRect = active.getBoundingClientRect();
+  if (!railRect.width || !linkRect.width || !linkRect.height) return null;
+  return {
+    x: Math.round((linkRect.left - railRect.left + rail.scrollLeft) * 100) / 100,
+    y: Math.round((linkRect.top - railRect.top + rail.scrollTop) * 100) / 100,
+    w: Math.round(linkRect.width * 100) / 100,
+    h: Math.round(linkRect.height * 100) / 100,
+  };
+}
+function applyNavRect(indicator, rect) {
+  indicator.style.width = rect.w + "px";
+  indicator.style.height = rect.h + "px";
+  indicator.style.transform = `translate3d(${rect.x}px, ${rect.y}px, 0)`;
+}
+function stopNavAnimations() {
+  navAnimations.forEach((a) => a.cancel());
+  navAnimations = [];
+}
+function positionNavIndicator({ animate = false } = {}) {
+  const rail = $("#rail");
+  const indicator = rail?.querySelector(".nav-liquid-indicator");
+  const capsule = indicator?.querySelector(".nav-liquid-capsule");
+  const gooLayer = rail?.querySelector(".nav-liquid-goo-layer");
+  const originDroplet = gooLayer?.querySelector(".nav-liquid-origin");
+  const targetDroplet = gooLayer?.querySelector(".nav-liquid-target");
+  if (!indicator || !capsule) return;
+  stopNavAnimations();
+  const target = measureNavTarget();
+  if (!target) {
+    indicator.style.opacity = "0";
+    if (gooLayer) gooLayer.style.opacity = "0";
+    return;
+  }
+  indicator.style.opacity = "1";
+  applyNavRect(indicator, target);
+  if (gooLayer) gooLayer.style.opacity = "0";
+
+  const deltaY = lastNavRect ? target.y - lastNavRect.y : 0;
+  const deltaX = lastNavRect ? target.x - lastNavRect.x : 0;
+  const shouldAnimate =
+    animate &&
+    !reducedMotion() &&
+    lastNavRect &&
+    (Math.abs(deltaY) > 0.5 ||
+      Math.abs(deltaX) > 0.5 ||
+      Math.abs(target.h - lastNavRect.h) > 0.5);
+  if (!shouldAnimate || typeof indicator.animate !== "function") {
+    lastNavRect = target;
+    return;
+  }
+
+  const jumpSteps = Math.abs(deltaY) / Math.max(target.h, 1);
+  const duration = Math.round(Math.min(520, Math.max(440, 425 + jumpSteps * 18)));
+  const dir = deltaY >= 0 ? 1 : -1;
+  const stretchY = Math.min(1.24, 1.12 + jumpSteps * 0.025);
+  const taperX = Math.max(0.95, 0.975 - jumpSteps * 0.005);
+  const overshootY = dir * Math.min(5, Math.max(3, 2.8 + jumpSteps * 0.45));
+  const reboundY = -dir * Math.min(1.4, Math.max(0.5, 0.4 + jumpSteps * 0.18));
+
+  const startTransform = `translate3d(${lastNavRect.x}px, ${lastNavRect.y}px, 0)`;
+  const overTransform = `translate3d(${target.x}px, ${target.y + overshootY}px, 0)`;
+  const reboundTransform = `translate3d(${target.x}px, ${target.y + reboundY}px, 0)`;
+  const endTransform = `translate3d(${target.x}px, ${target.y}px, 0)`;
+
+  const glideAnim = indicator.animate(
+    [
+      {
+        transform: startTransform,
+        width: lastNavRect.w + "px",
+        height: lastNavRect.h + "px",
+        offset: 0,
+        easing: "cubic-bezier(0.22, 1, 0.36, 1)",
+      },
+      {
+        transform: overTransform,
+        width: target.w + "px",
+        height: target.h + "px",
+        offset: 0.58,
+        easing: "cubic-bezier(0.28, 1.15, 0.58, 1)",
+      },
+      {
+        transform: reboundTransform,
+        offset: 0.82,
+        easing: "cubic-bezier(0.25, 1, 0.5, 1)",
+      },
+      {
+        transform: endTransform,
+        width: target.w + "px",
+        height: target.h + "px",
+        offset: 1,
+      },
+    ],
+    { duration, fill: "none" },
+  );
+
+  const restShadow =
+    "inset 0 1px 0.5px rgba(255, 255, 255, 0.42), inset 1px 0 0 rgba(255, 255, 255, 0.2), inset 0 -1px 0 rgba(255, 255, 255, 0.08), inset -1px 0 0 rgba(255, 255, 255, 0.07), inset 0 0 16px rgba(255, 255, 255, 0.05), 0 8px 22px -6px rgba(0, 0, 0, 0.6)";
+  const pulseShadow =
+    "inset 0 1.5px 1px rgba(255, 255, 255, 0.68), inset 1px 0 0 rgba(255, 255, 255, 0.34), inset 0 -1px 0 rgba(255, 255, 255, 0.14), inset -1px 0 0 rgba(255, 255, 255, 0.12), inset 0 0 22px rgba(255, 255, 255, 0.11), 0 10px 24px -6px rgba(0, 0, 0, 0.64)";
+
+  const blobAnim = capsule.animate(
+    [
+      {
+        transform: "scale3d(1, 1, 1)",
+        boxShadow: restShadow,
+        offset: 0,
+        easing: "cubic-bezier(0.22, 1, 0.36, 1)",
+      },
+      {
+        transform: `scale3d(${taperX}, ${stretchY}, 1)`,
+        boxShadow: pulseShadow,
+        offset: 0.34,
+        easing: "cubic-bezier(0.32, 0.94, 0.6, 1)",
+      },
+      {
+        transform: "scale3d(1.03, 0.94, 1)",
+        boxShadow: pulseShadow,
+        offset: 0.64,
+        easing: "cubic-bezier(0.25, 1.15, 0.5, 1)",
+      },
+      {
+        transform: "scale3d(0.99, 1.02, 1)",
+        boxShadow: restShadow,
+        offset: 0.84,
+        easing: "cubic-bezier(0.25, 1, 0.5, 1)",
+      },
+      {
+        transform: "scale3d(1, 1, 1)",
+        boxShadow: restShadow,
+        offset: 1,
+      },
+    ],
+    { duration, fill: "none" },
+  );
+
+  navAnimations.push(glideAnim, blobAnim);
+
+  if (gooLayer && originDroplet && targetDroplet) {
+    gooLayer.style.height = Math.max(rail.scrollHeight, rail.clientHeight) + "px";
+    applyNavRect(originDroplet, lastNavRect);
+    applyNavRect(targetDroplet, target);
+    const pullY = lastNavRect.y + deltaY * 0.22;
+    const pullTransform = `translate3d(${lastNavRect.x + deltaX * 0.22}px, ${pullY}px, 0)`;
+    const bridgeOut = `translate3d(${lastNavRect.x + deltaX * 0.32}px, ${lastNavRect.y + deltaY * 0.32}px, 0)`;
+    const bridgePeak = jumpSteps > 1.5 ? 0.28 : 0.22;
+
+    navAnimations.push(
+      gooLayer.animate(
+        [
+          { opacity: 0, offset: 0 },
+          { opacity: 0.26, offset: 0.14 },
+          { opacity: 0.2, offset: 0.64 },
+          { opacity: 0, offset: 1 },
+        ],
+        { duration, fill: "none", easing: "ease-out" },
+      ),
+      originDroplet.animate(
+        [
+          {
+            transform: `${startTransform} scale3d(0.98, 0.98, 1)`,
+            opacity: 0.95,
+            offset: 0,
+            easing: "cubic-bezier(0.22, 1, 0.36, 1)",
+          },
+          {
+            transform: `${pullTransform} scale3d(0.84, 0.96, 1)`,
+            opacity: 0.92,
+            offset: bridgePeak,
+            easing: "cubic-bezier(0.4, 0, 0.2, 1)",
+          },
+          {
+            transform: `${endTransform} scale3d(0.55, 0.62, 1)`,
+            opacity: 0.45,
+            offset: 0.72,
+          },
+          {
+            transform: `${endTransform} scale3d(0.4, 0.4, 1)`,
+            opacity: 0,
+            offset: 1,
+          },
+        ],
+        { duration, fill: "none" },
+      ),
+      targetDroplet.animate(
+        [
+          {
+            transform: `${bridgeOut} scale3d(0.82, ${Math.min(1.18, 1.04 + jumpSteps * 0.025)}, 1)`,
+            width: target.w + "px",
+            height: target.h + "px",
+            offset: 0,
+            easing: "cubic-bezier(0.22, 1, 0.36, 1)",
+          },
+          {
+            transform: `${overTransform} scale3d(${taperX}, ${Math.min(1.22, stretchY)}, 1)`,
+            offset: 0.56,
+            easing: "cubic-bezier(0.28, 1.15, 0.58, 1)",
+          },
+          {
+            transform: `${endTransform} scale3d(1, 1, 1)`,
+            offset: 1,
+          },
+        ],
+        { duration, fill: "none" },
+      ),
+    );
+  }
+
+  const activeIcon = rail.querySelector(
+    'nav a[aria-current="page"] svg, .foot a[aria-current="page"] svg',
+  );
+  if (activeIcon) {
+    navAnimations.push(
+      activeIcon.animate(
+        [
+          { transform: "scale(0.96)", offset: 0 },
+          { transform: "scale(1.03)", offset: 0.45 },
+          { transform: "scale(1)", offset: 1 },
+        ],
+        {
+          duration: 280,
+          delay: 90,
+          easing: "cubic-bezier(0.22, 1.25, 0.36, 1)",
+          fill: "none",
+        },
+      ),
+    );
+  }
+  lastNavRect = target;
+}
+function nav(animate = false) {
+  const rail = $("#rail");
+  const existingPill = rail.querySelector(".nav-liquid-indicator");
+  if (existingPill && existingPill.style.opacity !== "0") {
+    const railRect = rail.getBoundingClientRect();
+    const pillRect = existingPill.getBoundingClientRect();
+    if (railRect.width && pillRect.width && pillRect.height) {
+      lastNavRect = {
+        x:
+          Math.round((pillRect.left - railRect.left + rail.scrollLeft) * 100) /
+          100,
+        y:
+          Math.round((pillRect.top - railRect.top + rail.scrollTop) * 100) /
+          100,
+        w: Math.round(pillRect.width * 100) / 100,
+        h: Math.round(pillRect.height * 100) / 100,
+      };
+    }
+  }
+  stopNavAnimations();
   const link = (key) =>
-    `<a href="#${key}" ${key === view ? 'aria-current="page"' : ""}>${icon(pages[key][1])}${pages[key][0]}</a>`;
+    `<a href="#${key}" ${key === view ? 'aria-current="page"' : ""}>${icon(pages[key][1])}<span>${pages[key][0]}</span></a>`;
   const name = esc(profile.name);
-  $("#rail").innerHTML =
-    `<a href="#analysis" class="brand"><img src="assets/mark.svg" alt="">TerraVise</a>
+  rail.innerHTML =
+    `<div class="nav-liquid-goo-layer" aria-hidden="true"><div class="nav-liquid-droplet nav-liquid-origin"></div><div class="nav-liquid-droplet nav-liquid-target"></div></div>
+ <div class="nav-liquid-indicator" aria-hidden="true"><div class="nav-liquid-capsule"></div></div>
+ <a href="#analysis" class="brand" aria-label="TerraVise"><img src="assets/mark.svg" alt=""><img class="brand-wordmark" src="assets/wordmark.svg" alt="TerraVise"></a>
  <button class="drawer-close" id="drawer-close" aria-label="Close menu">${icon("x")}</button>
  <button class="new" data-act="new">${icon("plus")}New analysis<kbd>⌘ K</kbd></button>
  <nav aria-label="Workspace navigation"><small>Workspace</small>${["analysis", "library", "compare", "analytics"].map(link).join("")}
@@ -114,6 +398,7 @@ function nav() {
   $("#page").textContent = pages[view][0];
   document.title = pages[view][0] + " · TerraVise";
   document.body.classList.toggle("reduced", profile.reduced);
+  positionNavIndicator({ animate });
 }
 function go(key) {
   dialog.close();
@@ -122,18 +407,36 @@ function go(key) {
 }
 function render() {
   const key = location.hash.slice(1);
+  const changed = view !== undefined;
   view = Object.hasOwn(pages, key) ? key : "analysis";
   document.body.dataset.view = view;
   setDrawer(false);
   dialog.close();
-  nav();
-  draw();
+  nav(changed);
   window.scrollTo(0, 0);
+  draw();
 }
 function draw() {
   if (view === "analysis") {
-    content.className = current ? "wrap result" : "home";
-    content.innerHTML = current ? report(current) : home();
+    content.className = turns.length ? "wrap chat-view" : "home";
+    content.innerHTML = turns.length ? chatThread() : home();
+    const nextThread = $("#chat-thread");
+    if (nextThread) {
+      if (scrollTurnId != null) {
+        const added = nextThread.querySelector(
+          `[data-turn-id="${scrollTurnId}"]`,
+        );
+        scrollTurnId = null;
+        if (added) {
+          requestAnimationFrame(() => {
+            if (added.isConnected) added.scrollIntoView({
+              behavior: reducedMotion() ? "auto" : "smooth",
+              block: "start",
+            });
+          });
+        }
+      }
+    }
     const input = $("#question");
     if (input) {
       input.value = question;
@@ -153,6 +456,11 @@ function draw() {
   }[view]();
   content.innerHTML = `<h1>${pages[view][0]}</h1>${body}`;
   if (view === "library") tiffCards();
+  const guideList = content.querySelector(".mode-list");
+  if (guideList) {
+    optionRects.delete(guideList);
+    positionOptionIndicator(guideList, { animate: false });
+  }
 }
 function card(s) {
   const i = scenes.indexOf(s);
@@ -178,11 +486,11 @@ function disabled(task) {
     return "Needs AI dependencies";
   return "";
 }
-function attachmentRow(editable = true, items = attachments) {
+function attachmentRow(editable = true, items = attachments, turnId = null) {
   return `<div class="attachments">${items
     .map(
       (a, i) => `<div class="tile">
-  <button data-act="zoom:${i}" title="Inspect ${esc(a.name)}"><img src="${a.src}" alt="${esc(a.name)}"></button>
+  <button type="button" data-act="${turnId != null ? `zoom:${turnId}:${i}` : `zoom:${i}`}" title="Inspect ${esc(a.name)}"><img src="${a.src}" alt="${esc(a.name)}"></button>
   <div><strong>${items.length === 2 ? (i === 0 ? "A · " : "B · ") : ""}${esc(a.name)}</strong><em>${a.width} × ${a.height}</em>
   ${editable ? `<select data-mod="${i}" aria-label="Sensor for image ${i + 1}" ${busy || loading ? "disabled" : ""}><option>Optical</option><option ${a.modality === "SAR" ? "selected" : ""}>SAR</option></select>` : esc(a.modality)}</div>
   ${editable && !busy && !loading ? btn("remove:" + i, "x", "", "Remove " + a.name) : ""}</div>`,
@@ -244,6 +552,31 @@ function compare() {
    .map(card)
    .join("")}</div></section>`;
 }
+function buildReportPayload(data, query, inputs) {
+  return {
+    ...data,
+    query,
+    inputs: inputs.map(({ src, ...meta }) => meta),
+  };
+}
+function normalizeTurn(r, live = false) {
+  const timestamp = r.timestamp ?? r.id;
+  return {
+    ...r,
+    chatId: r.chatId ?? r.id,
+    timestamp,
+    live,
+  };
+}
+function chatThread() {
+  return `<div class="chat-header row">
+  <div class="chat-title"><h1>Analysis chat</h1><em>${turns.length} ${turns.length === 1 ? "turn" : "turns"}</em></div>${btn("new", "plus", "New analysis")}
+ </div>
+ <div id="chat-thread" class="chat-thread" role="log">
+  ${turns.map((r) => report(r)).join("")}
+ </div>
+ <div class="chat-composer">${composer()}</div>`;
+}
 function report(r) {
   const {
     trace,
@@ -254,10 +587,19 @@ function report(r) {
     evidence_image: src,
   } = r.data;
   const task = trace.task_detected;
-  return `<div class="row"><h1>${modes[task][0]}</h1>${btn("save:" + r.id, "bookmark", r.saved ? "Saved" : "Save", "Toggle saved report", r.saved ? "selected" : "")}</div>
- <div class="request">${attachmentRow(false, r.inputs)}<p>${esc(r.question)}</p></div>
+  const ts = r.timestamp ?? r.id;
+  const saveBtn = btn(
+    "save:" + r.id,
+    "bookmark",
+    r.saved ? "Saved" : "Save",
+    "Toggle saved report",
+    r.saved ? "selected" : "",
+  );
+  return `<section class="chat-turn result" data-turn-id="${r.id}">
+ <div class="row"><div class="turn-heading"><h2>${modes[task][0]}</h2><time datetime="${new Date(ts).toISOString()}">${date(ts)}</time></div>${saveBtn}</div>
+ <div class="request">${attachmentRow(false, r.inputs, r.id)}<p>${esc(r.question)}</p></div>
  <article class="glass panel">
- <div class="row"><h2>Findings</h2><em>${date(r.id)}</em></div>
+ <div class="row"><h2>Findings</h2></div>
  <p class="answer">${esc(answer)}</p>
  ${
    metrics
@@ -266,27 +608,47 @@ function report(r) {
          .join("")}</div>`
      : ""
  }
- ${src ? `<button class="evidence" data-act="evidence" aria-label="Inspect evidence"><img alt="Analysis evidence" src="${src}">${icon("maximize-2")}</button>` : ""}
+ ${src ? `<button type="button" class="evidence" data-act="evidence:${r.id}" aria-label="Inspect evidence"><img alt="Analysis evidence" src="${src}">${icon("maximize-2")}</button>` : ""}
  <p>${confidence != null && src ? `<strong>Model score · ${confidence.toFixed(3)}</strong> &nbsp;` : ""}${esc(definition)}</p>
  ${trace.warnings.map((w) => `<p class="warn">${esc(w)}</p>`).join("")}
  <details ${profile.trace ? "open" : ""}><summary>Execution trace · ${(trace.latency_ms / 1000).toFixed(2)} s</summary>
  <pre>${esc(JSON.stringify(trace, null, 2))}</pre></details>
- <div class="actions">${btn("copy", "copy", "Copy answer")}${btn("export", "download", "Report")}${src ? btn("png", "image", "Evidence") : ""}</div>
- </article><div class="actions">${btn("edit", "square-pen", r.live ? "Ask another question" : "Reuse question")}${btn("new", "plus", "New analysis")}</div>`;
+ <div class="actions">${btn("copy:" + r.id, "copy", "Copy answer")}${btn("export:" + r.id, "download", "Download report")}${src ? btn("png:" + r.id, "image", "Evidence") : ""}${btn("edit:" + r.id, "square-pen", "Reuse question")}</div>
+ </article></section>`;
+}
+function historyEntries() {
+  if (view === "saved") {
+    return records
+      .filter((r) => r.saved)
+      .map((r) => ({ primary: r, group: [r] }));
+  }
+  const map = new Map();
+  for (const r of records) {
+    const key = r.chatId ?? r.id;
+    if (!map.has(key)) map.set(key, []);
+    map.get(key).push(r);
+  }
+  return Array.from(map.values()).map((items) => {
+    const group = [...items].sort((a, b) => a.id - b.id);
+    return { primary: group[group.length - 1], group };
+  });
 }
 function list() {
   const saved = view === "saved";
-  const rows = records.filter((r) => !saved || r.saved);
+  const rows = historyEntries();
   return `<p>${saved ? "Bookmarked reports in this browser." : "Reports stored on this device. Original files are not retained."}</p>
  ${
    rows.length
      ? `<input id="search" type="search" placeholder="Search questions, filenames and findings" aria-label="Search reports">
  <div id="rows">${rows
-   .map(
-     (r) => `<div class="entry glass">
- <button data-act="open:${r.id}">${icon(modes[r.data.trace.task_detected][1])}<span><strong>${esc(r.question)}</strong><em>${modes[r.data.trace.task_detected][0]} · ${date(r.id)}</em></span></button>
- ${btn("save:" + r.id, "bookmark", "", "Toggle saved report", r.saved ? "selected" : "")}${btn("delete:" + r.id, "trash-2", "", "Delete report")}</div>`,
-   )
+   .map(({ primary: r, group }) => {
+     const lead = group[0];
+     const chatId = r.chatId ?? r.id;
+     const turnLabel = group.length > 1 ? `${group.length} turns · ` : "";
+     return `<div class="entry glass">
+ <button data-act="open:${r.id}">${icon(modes[r.data.trace.task_detected][1])}<span><strong>${esc(lead.question)}</strong><em>${turnLabel}${modes[r.data.trace.task_detected][0]} · ${date(r.id)}</em></span></button>
+ ${btn("save:" + r.id, "bookmark", "", "Toggle saved report", r.saved ? "selected" : "")}${btn(group.length > 1 ? "delete-chat:" + chatId : "delete:" + r.id, "trash-2", "", group.length > 1 ? "Delete conversation" : "Delete report")}</div>`;
+   })
    .join("")}</div><p id="empty" hidden>No matching reports</p>`
      : empty(
          saved
@@ -316,7 +678,7 @@ function analytics() {
  <h2>Tool usage</h2>${Object.entries(counts)
    .map(
      ([task, count]) =>
-       `<p class="row">${modes[task][0]}<strong>${count}</strong></p><meter min="0" max="${n}" value="${count}"></meter>`,
+       `<p class="row">${modes[task][0]}<strong>${count}</strong></p><div class="tool-bar" data-tool="${esc(task)}" role="meter" aria-label="${esc(modes[task][0])}" aria-valuemin="0" aria-valuemax="${n}" aria-valuenow="${count}"><span class="tool-bar-fill" style="width:${((count / n) * 100).toFixed(2)}%"></span></div>`,
    )
    .join("")}
  <div class="actions">${btn("csv", "download", "Export metrics")}</div></div>`;
@@ -348,13 +710,60 @@ function settings() {
    .join("")}
  <div class="actions">${btn("health", "activity", "Check service")}${btn("clear", "trash-2", "Clear local reports")}</div></div>`;
 }
+function positionOptionIndicator(listEl, { animate = false } = {}) {
+  const indicator = listEl?.querySelector(".option-liquid-indicator");
+  const active = listEl?.querySelector('.option.selected, .option[aria-checked="true"]');
+  if (!indicator || !active) {
+    if (indicator) indicator.style.opacity = "0";
+    return;
+  }
+  const listRect = listEl.getBoundingClientRect();
+  const btnRect = active.getBoundingClientRect();
+  if (!listRect.width || !btnRect.width || !btnRect.height) return;
+  const target = {
+    x: Math.round((btnRect.left - listRect.left + listEl.scrollLeft) * 100) / 100,
+    y: Math.round((btnRect.top - listRect.top + listEl.scrollTop) * 100) / 100,
+    w: Math.round(btnRect.width * 100) / 100,
+    h: Math.round(btnRect.height * 100) / 100,
+  };
+  indicator.style.opacity = "1";
+  indicator.classList.remove("is-stretching");
+  const prev = optionRects.get(listEl);
+  const shouldAnimate =
+    animate &&
+    !reducedMotion() &&
+    prev &&
+    (Math.abs(target.y - prev.y) > 0.5 || Math.abs(target.h - prev.h) > 0.5);
+  if (!shouldAnimate) {
+    indicator.style.transition = "none";
+    applyNavRect(indicator, target);
+    void indicator.offsetWidth;
+    indicator.style.transition = "";
+    optionRects.set(listEl, target);
+    return;
+  }
+  indicator.style.transition = "none";
+  applyNavRect(indicator, prev);
+  void indicator.offsetWidth;
+  const deltaY = target.y - prev.y;
+  const jumpSteps = Math.abs(deltaY) / Math.max(target.h, 1);
+  indicator.style.setProperty("--origin-y", deltaY > 0 ? "top" : "bottom");
+  indicator.style.transition = "";
+  requestAnimationFrame(() => {
+    applyNavRect(indicator, target);
+    if (jumpSteps > 1.25) indicator.classList.add("is-stretching");
+    optionRects.set(listEl, target);
+  });
+}
 function modeList() {
-  return Object.entries(modes)
-    .map(
-      ([task, [name, glyph, desc, count]]) =>
-        `<button class="option" data-act="use:${task}">${icon(glyph)}<span>${name}<em>${desc}${count ? " · " + count + " image" + (count === 2 ? "s" : "") : ""}${disabled(task) ? " · " + disabled(task) : ""}</em></span>${task === mode ? icon("check") : ""}</button>`,
-    )
-    .join("");
+  return `<div class="mode-list" role="radiogroup" aria-label="Analysis tool">
+ <div class="option-liquid-indicator" aria-hidden="true"><div class="option-liquid-capsule"></div></div>
+ ${Object.entries(modes)
+   .map(
+     ([task, [name, glyph, desc, count]]) =>
+       `<button type="button" role="radio" aria-checked="${task === mode}" class="option${task === mode ? " selected" : ""}" data-act="use:${task}">${icon(glyph)}<span>${name}<em>${desc}${count ? " · " + count + " image" + (count === 2 ? "s" : "") : ""}${disabled(task) ? " · " + disabled(task) : ""}</em></span>${task === mode ? icon("check") : ""}</button>`,
+   )
+   .join("")}</div>`;
 }
 function guide() {
   return `<p>Drop, paste or attach up to two PNG, JPEG or GeoTIFF files. Each can be up to 25 MiB and 25 megapixels. Files go to the analysis server for preview and processing.</p>
@@ -404,7 +813,7 @@ async function tiffCards() {
 }
 async function attach(files, scene) {
   if (loading || busy) return;
-  const before = scene || (current && view === "analysis") ? [] : attachments;
+  const before = scene ? [] : attachments;
   if (!scene && before.length + files.length > 2)
     return toast("Use at most two images. Remove one to replace it.");
   const start = view;
@@ -424,12 +833,7 @@ async function attach(files, scene) {
         ),
       ),
     );
-    if (current && view === "analysis") {
-      question = "";
-      mode = "auto";
-    }
     attachments = [...before, ...next];
-    current = null;
     if (scene) {
       // Single-image samples suggest a measurement in Auto, rather than
       // silently treating a newly typed question as a report title.
@@ -518,17 +922,26 @@ async function run() {
     const data = await post("ask", body, request.signal);
     if (!data.evidence_image && data.trace.task_detected === "optical_sar")
       throw Error(data.answer);
-    current = {
+    const now = Date.now();
+    const id = Math.max(now, ...turns.map(t => t.id + 1), ...(records.length ? [records[0].id + 1] : []));
+    const chatId = turns[0]?.chatId ?? turns[0]?.id ?? id;
+    const inputs = attachments.map(({ file, ...rest }) => rest);
+    const turn = {
       data,
       question: query,
-      id: Date.now(),
-      inputs: attachments.map(({ file, ...rest }) => rest),
+      id,
+      chatId,
+      timestamp: id,
+      inputs,
       saved: false,
+      live: true,
     };
-    current.live = true;
-    if (profile.history) await storeReport(current);
-    notify(modes[data.trace.task_detected][0] + " complete", current.id);
-    window.scrollTo(0, 0);
+    current = turn;
+    turns.push(turn);
+    scrollTurnId = turn.id;
+    question = "";
+    if (profile.history) await storeReport(turn);
+    notify(modes[data.trace.task_detected][0] + " complete", turn.id);
   } catch (e) {
     if (e.name !== "AbortError") {
       error = e.message;
@@ -563,6 +976,8 @@ async function check(show = false) {
     );
 }
 function reset() {
+  turns = [];
+  scrollTurnId = null;
   attachments = [];
   mode = "auto";
   error = question = "";
@@ -576,10 +991,12 @@ function confirmation(label, act) {
   );
 }
 async function action(code) {
-  const [key, arg] = code.split(":");
+  const [key, arg, sub] = code.split(":");
   const id = Number(arg);
   const item =
-    records.find((r) => r.id === id) || (current?.id === id ? current : null);
+    turns.find((r) => r.id === id) ||
+    records.find((r) => r.id === id) ||
+    (current?.id === id ? current : null);
   if (
     (busy || loading) &&
     [
@@ -593,6 +1010,12 @@ async function action(code) {
       "edit",
       "use",
       "mode",
+      "back",
+      "delete",
+      "delete-chat",
+      "clear",
+      "erase",
+      "erase-chat",
     ].includes(key)
   )
     return toast("Wait for the current request to finish.");
@@ -601,34 +1024,64 @@ async function action(code) {
       reset();
       break;
     case "back":
-    case "edit":
-      if (current && !current.live && view !== "compare") attachments = [];
+    case "edit": {
+      const target = item || current;
       if (key === "back" && current) {
         mode = "auto";
         question = "";
       }
-      if (key === "edit") {
-        question = current.live ? "" : current.question;
+      if (key === "edit" && target) {
+        question = target.question;
         mode = "auto";
       }
-      current = null;
       error = "";
-      go("analysis");
+      if (view !== "analysis") go("analysis");
+      else {
+        draw();
+        $("#question")?.focus();
+      }
       break;
+    }
     case "close":
       dialog.close();
       break;
-    case "mode":
+    case "mode": {
       modal("Analysis tool", modeList());
+      const modalList = dialog.querySelector(".mode-list");
+      if (modalList) positionOptionIndicator(modalList, { animate: false });
       break;
-    case "use":
-      if (current && !current.live && view !== "compare") attachments = [];
+    }
+    case "use": {
+      if (dialog.open && !reducedMotion()) {
+        const listEl = dialog.querySelector(".mode-list");
+        const chosen = listEl?.querySelector(`[data-act="use:${arg}"]`);
+        if (listEl && chosen && mode !== arg) {
+          if (listEl.dataset.selecting) return;
+          listEl.dataset.selecting = "true";
+          listEl.style.pointerEvents = "none";
+          listEl.querySelectorAll(".option").forEach((o) => {
+            const match = o === chosen;
+            o.classList.toggle("selected", match);
+            o.setAttribute("aria-checked", String(match));
+            const existingCheck = o.querySelector('svg:last-child use[href$="#check"]')?.closest("svg");
+            if (match && !existingCheck) o.insertAdjacentHTML("beforeend", icon("check"));
+            else if (!match && existingCheck) existingCheck.remove();
+          });
+          positionOptionIndicator(listEl, { animate: true });
+          await new Promise((r) => setTimeout(r, 230));
+          if (!dialog.open || !listEl.isConnected) return;
+        }
+      }
       if (question.startsWith(modes[mode][2] + " · ")) question = "";
       mode = arg;
-      current = null;
       error = "";
-      go("analysis");
+      if (view === "analysis") {
+        dialog.close();
+        draw();
+        $("#question")?.focus();
+      } else go("analysis");
       break;
+    }
     case "sample":
       await attach([], scenes[id]);
       break;
@@ -661,35 +1114,59 @@ async function action(code) {
       break;
     case "zoom":
     case "evidence": {
+      const turn = turns.find((r) => r.id === id) || current;
       const a =
         key === "zoom"
-          ? (view === "analysis" && current ? current.inputs : attachments)[id]
-          : { src: current.data.evidence_image, name: "Evidence" };
+          ? sub !== undefined
+            ? turn?.inputs[Number(sub)]
+            : attachments[id]
+          : { src: turn?.data?.evidence_image, name: "Evidence" };
+      if (!a?.src) return toast("Image no longer available.");
       modal(a.name, `<img src="${a.src}" alt="${esc(a.name)}">`, "viewer");
       break;
     }
     case "open":
       if (item) {
-        if (current?.id !== id) {
-          const stored = await reports("get", id);
-          if (!stored) return toast("Report no longer available.");
-          current = { ...stored, live: false };
+        const existing = turns.find((r) => r.id === id);
+        if (existing) {
+          current = existing;
+          scrollTurnId = existing.id;
+        } else {
+          const chatId = item.chatId ?? item.id;
+          const matching = records
+            .filter((r) => (r.chatId ?? r.id) === chatId)
+            .sort((a, b) => a.id - b.id);
+          const targets = matching.length ? matching : [item];
+          const loaded = (
+            await Promise.all(targets.map((m) => reports("get", m.id)))
+          )
+            .filter(Boolean)
+            .sort((a, b) => a.id - b.id)
+            .map((s) => normalizeTurn(s, false));
+          if (!loaded.length) return toast("Report no longer available.");
+          turns = loaded;
+          current = turns[turns.length - 1];
           attachments = [];
           question = "";
           mode = "auto";
+          scrollTurnId = view === "saved" ? id : current.id;
         }
         go("analysis");
       } else toast("Report no longer available.");
       break;
     case "save": {
+      if (!item) return toast("Report no longer available.");
       const saved = !item.saved;
       if (!saved && !profile.history) {
         confirmation("Remove saved report?", "erase:" + id);
         break;
       }
-      const full = current?.id === id ? current : await reports("get", id);
+      const turn = turns.find((r) => r.id === id);
+      const full =
+        turn || (current?.id === id ? current : await reports("get", id));
       if (!full) return toast("Report no longer available.");
       if (await storeReport({ ...full, saved })) {
+        if (turn) turn.saved = saved;
         if (current?.id === id) current.saved = saved;
         draw();
         toast(saved ? "Report saved" : "Removed from saved reports");
@@ -699,20 +1176,45 @@ async function action(code) {
     case "delete":
       confirmation("Delete report?", "erase:" + id);
       break;
+    case "delete-chat":
+      confirmation("Delete conversation?", "erase-chat:" + id);
+      break;
     case "clear":
       confirmation("Delete all local reports?", "erase");
       break;
+    case "erase-chat": {
+      const targetIds = new Set(
+        records
+          .filter((r) => (r.chatId ?? r.id) === id)
+          .map((r) => r.id),
+      );
+      for (const t of turns) if ((t.chatId ?? t.id) === id) targetIds.add(t.id);
+      await reports("deleteMany", [...targetIds]);
+      records = records.filter((r) => !targetIds.has(r.id));
+      turns = turns.filter((t) => (t.chatId ?? t.id) !== id);
+      current = turns[turns.length - 1] ?? null;
+      if (!busy && !turns.length) {
+        attachments = [];
+        mode = "auto";
+        question = error = "";
+      }
+      events = events.filter((e) => !e.id || !targetIds.has(e.id));
+      persist("events", events);
+      badge();
+      dialog.close();
+      draw();
+      break;
+    }
     case "erase":
       if (arg) await reports("delete", id);
       else await reports("clear");
       records = records.filter((r) => arg && r.id !== id);
-      if (!arg || current?.id === id) {
-        current = null;
-        if (!busy) {
-          attachments = [];
-          mode = "auto";
-          question = error = "";
-        }
+      turns = turns.filter((t) => arg && t.id !== id);
+      current = turns[turns.length - 1] ?? null;
+      if (!turns.length) {
+        attachments = [];
+        mode = "auto";
+        question = error = "";
       }
       events = events.filter((e) => !e.id || (arg && e.id !== id));
       persist("events", events);
@@ -720,25 +1222,24 @@ async function action(code) {
       dialog.close();
       draw();
       break;
-    case "copy":
-      await navigator.clipboard.writeText(current.data.answer);
+    case "copy": {
+      const turn = turns.find((r) => r.id === id);
+      if (!turn) return toast("Report no longer available.");
+      await navigator.clipboard.writeText(turn.data.answer);
       toast("Answer copied");
       break;
-    case "export":
+    }
+    case "export": {
+      const turn = turns.find((r) => r.id === id);
+      if (!turn) return toast("Report no longer available.");
+      const payload = buildReportPayload(turn.data, turn.question, turn.inputs);
       fileExport(
-        JSON.stringify(
-          {
-            ...current.data,
-            query: current.question,
-            inputs: current.inputs.map(({ src, ...meta }) => meta),
-          },
-          null,
-          2,
-        ),
-        current.id + ".json",
+        JSON.stringify(payload, null, 2),
+        turn.id + ".json",
         "application/json",
       );
       break;
+    }
     case "csv":
       fileExport(
         [
@@ -756,9 +1257,11 @@ async function action(code) {
         "text/csv",
       );
       break;
-    case "png":
-      download(current.data.evidence_image, current.id + ".png");
+    case "png": {
+      const turn = turns.find((r) => r.id === id) || current;
+      download(turn.data.evidence_image, turn.id + ".png");
       break;
+    }
     case "health":
       await check(true);
       break;
@@ -777,7 +1280,9 @@ async function action(code) {
           ? events
               .map((e) => {
                 const link =
-                  records.some((r) => r.id === e.id) || current?.id === e.id;
+                  records.some((r) => r.id === e.id) ||
+                  turns.some((r) => r.id === e.id) ||
+                  current?.id === e.id;
                 const text = `<span>${esc(e.message)}<em>${date(e.time)}</em></span>`;
                 return link
                   ? `<button class="option" data-act="open:${e.id}">${text}${icon("arrow-right")}</button>`
@@ -831,18 +1336,19 @@ document.addEventListener("input", (e) => {
     $(".split").style.setProperty("--pos", el.value + "%");
   }
   if (el.id === "search") {
-    const rows = records.filter((r) => view === "history" || r.saved);
+    const rows = historyEntries();
+    const needle = el.value.toLowerCase();
     document.querySelectorAll(".entry").forEach((node, i) => {
-      const r = rows[i];
-      node.hidden = ![
-        r.question,
-        r.data.answer,
-        ...r.inputs.map((a) => a.name),
-        modes[r.data.trace.task_detected][0],
-      ]
+      const haystack = rows[i].group
+        .flatMap((r) => [
+          r.question,
+          r.data.answer,
+          ...r.inputs.map((a) => a.name),
+          modes[r.data.trace.task_detected][0],
+        ])
         .join(" ")
-        .toLowerCase()
-        .includes(el.value.toLowerCase());
+        .toLowerCase();
+      node.hidden = !haystack.includes(needle);
     });
     $("#empty").hidden = !!$(".entry:not([hidden])");
   }
@@ -871,6 +1377,16 @@ document.addEventListener("change", async (e) => {
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && document.body.classList.contains("menu")) {
     setDrawer(false, true);
+    return;
+  }
+  const option = e.target.closest('.mode-list [role="radio"]');
+  if (option && ["ArrowDown", "ArrowUp", "ArrowRight", "ArrowLeft", "Home", "End"].includes(e.key)) {
+    e.preventDefault();
+    const items = Array.from(option.closest(".mode-list").querySelectorAll('[role="radio"]'));
+    const i = items.indexOf(option);
+    const next = e.key === "Home" ? 0 : e.key === "End" ? items.length - 1 :
+      (i + (["ArrowDown", "ArrowRight"].includes(e.key) ? 1 : -1) + items.length) % items.length;
+    items[next].focus();
     return;
   }
   if (dialog.open) return;
@@ -904,6 +1420,7 @@ document.addEventListener("paste", (e) => {
 $("#bell").innerHTML = icon("bell");
 function syncNavigation() {
   setDrawer(false);
+  syncRailAccessibility();
   $("#collapse").innerHTML = icon(mobile.matches ? "menu" : "panel-left");
 }
 $("#shade").onclick = () => setDrawer(false, true);
@@ -912,8 +1429,81 @@ $("#collapse").onclick = () => {
   else {
     document.body.classList.toggle("collapsed");
     setDrawer(false);
+    const open = syncRailAccessibility();
+    if (open) positionNavIndicator({ animate: false });
   }
 };
+const railEl = $("#rail");
+railEl.addEventListener("transitionend", (e) => {
+  if (e.target !== railEl || e.propertyName !== "transform") return;
+  const open = mobile.matches
+    ? document.body.classList.contains("menu")
+    : !document.body.classList.contains("collapsed");
+  if (open) positionNavIndicator({ animate: false });
+});
+let hoveredNavLink = null;
+railEl.addEventListener("pointermove", (e) => {
+  if (reducedMotion() || e.pointerType === "touch") return;
+  const link = e.target.closest("nav a, .foot a");
+  if (hoveredNavLink && hoveredNavLink !== link) {
+    hoveredNavLink.style.removeProperty("--gx");
+    hoveredNavLink.style.removeProperty("--gy");
+  }
+  hoveredNavLink = link;
+  if (!link) return;
+  const rect = link.getBoundingClientRect();
+  link.style.setProperty("--gx", `${e.clientX - rect.left}px`);
+  link.style.setProperty("--gy", `${e.clientY - rect.top}px`);
+});
+railEl.addEventListener("pointerleave", () => {
+  if (hoveredNavLink) {
+    hoveredNavLink.style.removeProperty("--gx");
+    hoveredNavLink.style.removeProperty("--gy");
+    hoveredNavLink = null;
+  }
+});
+let hoveredToolBtn = null;
+function bindLiquidHover(container, selector) {
+  let active = null;
+  container.addEventListener("pointermove", (e) => {
+    if (reducedMotion() || e.pointerType === "touch") return;
+    const el = e.target.closest(selector);
+    if (active && active !== el) {
+      active.style.removeProperty("--gx");
+      active.style.removeProperty("--gy");
+    }
+    active = el;
+    hoveredToolBtn = el;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    el.style.setProperty("--gx", `${e.clientX - rect.left}px`);
+    el.style.setProperty("--gy", `${e.clientY - rect.top}px`);
+  });
+  container.addEventListener("pointerleave", () => {
+    if (active) {
+      active.style.removeProperty("--gx");
+      active.style.removeProperty("--gy");
+      active = null;
+      hoveredToolBtn = null;
+    }
+  });
+}
+bindLiquidHover(content, ".composer .tools .attach, .composer .tools .mode, .mode-list .option");
+bindLiquidHover(dialog, ".mode-list .option");
+window.addEventListener("resize", () => {
+  positionNavIndicator({ animate: false });
+  const modalList = dialog.open && dialog.querySelector(".mode-list");
+  if (modalList) positionOptionIndicator(modalList, { animate: false });
+  const guideList = content.querySelector(".mode-list");
+  if (guideList) positionOptionIndicator(guideList, { animate: false });
+});
+document.fonts?.ready?.then(() => {
+  positionNavIndicator({ animate: false });
+  const modalList = dialog.open && dialog.querySelector(".mode-list");
+  if (modalList) positionOptionIndicator(modalList, { animate: false });
+  const guideList = content.querySelector(".mode-list");
+  if (guideList) positionOptionIndicator(guideList, { animate: false });
+});
 mobile.addEventListener("change", syncNavigation);
 syncNavigation();
 window.addEventListener("hashchange", render);
