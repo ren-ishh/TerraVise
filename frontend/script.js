@@ -222,9 +222,9 @@ function positionNavIndicator({ animate = false } = {}) {
   );
 
   const restShadow =
-    "inset 0 1px 0.5px rgba(255, 255, 255, 0.42), inset 1px 0 0 rgba(255, 255, 255, 0.2), inset 0 -1px 0 rgba(255, 255, 255, 0.08), inset -1px 0 0 rgba(255, 255, 255, 0.07), inset 0 0 16px rgba(255, 255, 255, 0.05), 0 8px 22px -6px rgba(0, 0, 0, 0.6)";
+    "inset 0 1px 0.5px rgba(255, 255, 255, 0.34), inset 1px 0 0 rgba(255, 255, 255, 0.14), inset 0 -1px 0 rgba(255, 255, 255, 0.05), inset -1px 0 0 rgba(255, 255, 255, 0.04), inset 0 0 12px rgba(255, 255, 255, 0.01), 0 6px 18px -6px rgba(0, 0, 0, 0.45)";
   const pulseShadow =
-    "inset 0 1.5px 1px rgba(255, 255, 255, 0.68), inset 1px 0 0 rgba(255, 255, 255, 0.34), inset 0 -1px 0 rgba(255, 255, 255, 0.14), inset -1px 0 0 rgba(255, 255, 255, 0.12), inset 0 0 22px rgba(255, 255, 255, 0.11), 0 10px 24px -6px rgba(0, 0, 0, 0.64)";
+    "inset 0 1.25px 0.75px rgba(255, 255, 255, 0.44), inset 1px 0 0 rgba(255, 255, 255, 0.2), inset 0 -1px 0 rgba(255, 255, 255, 0.08), inset -1px 0 0 rgba(255, 255, 255, 0.07), inset 0 0 14px rgba(255, 255, 255, 0.03), 0 8px 20px -6px rgba(0, 0, 0, 0.48)";
 
   const blobAnim = capsule.animate(
     [
@@ -276,8 +276,8 @@ function positionNavIndicator({ animate = false } = {}) {
       gooLayer.animate(
         [
           { opacity: 0, offset: 0 },
-          { opacity: 0.26, offset: 0.14 },
-          { opacity: 0.2, offset: 0.64 },
+          { opacity: 0.11, offset: 0.14 },
+          { opacity: 0.08, offset: 0.64 },
           { opacity: 0, offset: 1 },
         ],
         { duration, fill: "none", easing: "ease-out" },
