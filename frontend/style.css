@@ -2124,3 +2124,6 @@ body.reduced .chat-thread {
  .inspect-hint {font-size:12px}
  .review-tools button {min-height:44px}
 }
+
+.model-settings {display:block}
+.model-settings button {margin-top:10px;border:1px solid var(--line);font-size:13px;min-height:44px}

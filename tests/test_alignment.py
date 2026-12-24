@@ -1,16 +1,17 @@
 """Fixed, known geometry exercises the real measurement path with no weights."""
 
+from base64 import b64decode
 from io import BytesIO
 from pathlib import Path
 
 import numpy as np
 import pytest
+from fastapi.testclient import TestClient
 from PIL import Image
 
 from agent.tools.alignment import estimate
-from tests.test_evidence_engine import ask
 from backend.main import app
-from fastapi.testclient import TestClient
+from tests.test_evidence_engine import ask
 
 
 def upload(arr):
@@ -74,6 +75,14 @@ def test_exif_orientation_matches_focus():
     photo = ("phone.jpg", buf.getvalue(), "image/jpeg")
     preview = TestClient(app).post("/api/preview", files={"image": photo}).json()
     assert (preview["width"], preview["height"]) == (80, 160)
+
+    def metadata(url):
+        return Image.open(BytesIO(b64decode(url.split(",")[1]))).getexif()
+
+    assert 315 not in metadata(preview["src"])
+    report = ask("Review", photo, task="manual_count").json()
+    assert 315 not in metadata(report["evidence_image"])
+    assert report["confidence"] is None and "No points marked" in report["answer"]
     res = ask("green cover", photo, region="[0,0.5,1,1]").json()
     assert "100.00%" in res["answer"]
     assert res["trace"]["region"]["source_xyxy"] == [0, 80, 80, 160]
@@ -82,4 +91,5 @@ def test_exif_orientation_matches_focus():
 def _oriented():
     metadata = Image.Exif()
     metadata[274] = 6
+    metadata[315] = "private camera owner"
     return metadata.tobytes()

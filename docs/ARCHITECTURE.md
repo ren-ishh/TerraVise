@@ -88,6 +88,9 @@ flowchart TD
 | Scene matches | CLIP fine-tuned on RESISC45 with 18 prompts per label and a cached RemoteCLIP fallback | Top three labels, score gap and optional 3 × 3 local grid |
 | Targeted change | RemoteCLIP comparison for a supported subject | Before and after similarities and a signed 4 × 4 map |
 | Local reasoning | Optional Qwen3-VL, using the original question and up to two images | Interpretation and image preview |
+| Align & compare | Integer translation through normalized cross-correlation on a bounded display grid | B offset, overlap rectangles, raw and corrected counts, or an inconclusive result |
+| Manual review | Local canvas with linked zoom, layers and numbered points | Review coordinates in the original report and a separate annotated PNG |
+| Report explanations | Read the source report’s structured metrics in the browser | Text with a link to the related result |
 | Measurements | RGB statistics, green cover and changes, pixel difference and radar composite | Metrics and display-space image |
 | VQA | BLIP-VQA. `model_cache.py` prefers the fine-tuned `models/blip_vqa_rsvqa` checkpoint when present (and falls back with a warning if it fails to load); otherwise `Salesforce/blip-vqa-base`. | Input image |
 | Captioning | `Salesforce/blip-image-captioning-base`, deterministic generation; confidence is mean token-softmax probability. | Input image |

@@ -461,6 +461,7 @@ function draw() {
   }[view]();
   content.innerHTML = `<h1>${pages[view][0]}</h1>${body}`;
   if (view === "library") tiffCards();
+  if (view === "settings" && device) showModelStorage();
   const guideList = content.querySelector(".mode-list");
   if (guideList) {
     optionRects.delete(guideList);
@@ -542,7 +543,7 @@ function composer() {
  <button class="mode" data-act="mode">${icon(glyph)}${name}${icon("chevron-down")}</button>
  ${busy ? btn("cancel", "x", "Stop") : btn("submit", "arrow-up", "", "Run analysis", "submit")}</div></div>
  ${busy ? `<p id="progress" class="notice" role="status">${isChat() ? "Writing a reply…" : "Analyzing imagery…" + (device ? "" : " First model load can take a few minutes.")}</p>` : ""}
- ${!busy && !error && isChat() && !attachments.length && device && !turns.length ? '<p class="local-note">Chat runs on this device. Open-ended replies use a one-time 397 MB model download.</p>' : ""}
+ ${!busy && !error && isChat() && !attachments.length && device && !turns.length ? '<p class="local-note">Chat runs on this device. Open-ended replies use a 397 MB model, saved when storage allows.</p>' : ""}
  ${error ? `<p class="notice warn" role="alert">${esc(error)}</p>` : disabled(mode) ? `<p class="notice">${disabled(mode)}. <a href="#guide">View setup</a></p>` : count ? `<p class="notice">${count === 2 ? (["composite", "optical_sar"].includes(mode) ? "One optical and one SAR image" : mode==="aligned"?"Two equal-sized optical images":"Two aligned images · Before, then after") : "One image"} · ${desc}${fixed ? " · Text sets the report title" : ""}</p>` : ""}`;
 }
 function library() {
@@ -767,6 +768,20 @@ function analytics() {
    .join("")}
  <div class="actions">${btn("csv", "download", "Export metrics")}</div></div>`;
 }
+async function showModelStorage() {
+  const node = $("#chat-storage");
+  if(!node)return;
+  try {
+    const {cachedWeights}=await import("./assistant.js");
+    const present=await cachedWeights();
+    node.textContent=present===null?"Model storage is unavailable in this browser.":present
+      ?"Qwen3 is saved in this browser (397 MB). Removing it leaves reports and settings intact."
+      :"No saved chat model. Open-ended chat downloads 397 MB. Report explanations work without it.";
+    node.parentElement.querySelector("button").hidden=!present;
+  } catch {
+    node.textContent="Couldn’t check the chat model storage.";
+  }
+}
 function settings() {
   return `<p>Local workspace preferences</p><div class="glass panel">
  <div class="row">${esc(profile.name)}${btn("profile", "pencil", "Edit profile")}</div>
@@ -792,6 +807,8 @@ function settings() {
        `<label class="row setting"><span>${title}<em>${copy}</em></span><input type="checkbox" data-pref="${key}" ${profile[key] ? "checked" : ""}></label>`,
    )
    .join("")}
+ ${device?`<div class="setting model-settings"><strong>Local chat model</strong><em id="chat-storage">Checking browser storage…</em>
+ <button type="button" data-act="remove-model" hidden>${icon("trash-2")}Remove download</button></div>`:""}
  <div class="actions">${btn("health", "activity", "Check service")}${btn("clear", "trash-2", "Clear local reports")}</div></div>`;
 }
 function positionOptionIndicator(listEl, { animate = false } = {}) {
@@ -1071,7 +1088,7 @@ async function check(show = false) {
     health = device.health;
     $("#status").textContent = "On device";
     $("#status").className = "online";
-    if (show) modal("On-device edition", '<p>Chat and image analysis run on this device. Open-ended chat downloads Qwen3 once and can use the last four turns of text. Scene matching loads a small EuroSAT classifier on first use. Open-ended visual questions require the full server app.</p><a href="#guide">Field guide</a>');
+    if (show) modal("On-device edition", '<p>Chat and image analysis run on this device. Open-ended chat downloads Qwen3 on demand and can use the last four turns of text. Scene matching loads a small EuroSAT classifier on first use. Open-ended visual questions require the full server app.</p><a href="#guide">Field guide</a>');
     return;
   }
   const previous = health?.status;
@@ -1138,6 +1155,8 @@ async function action(code) {
       "delete",
       "delete-chat",
       "clear",
+      "remove-model",
+      "delete-model",
       "erase",
       "erase-chat",
     ].includes(key)
@@ -1354,6 +1373,21 @@ async function action(code) {
       break;
     case "delete-chat":
       confirmation("Delete conversation?", "erase-chat:" + id);
+      break;
+    case "remove-model":
+      if(device) modal("Remove the chat download?",`<p>This removes the cached model from this browser. An active model can stay in memory until you close the tab. Future open-ended chats may download 397 MB again.</p>
+        <div class="actions">${btn("close","","Cancel")}${btn("delete-model","trash-2","Remove download")}</div>`);
+      break;
+    case "delete-model":
+      if(device){
+        dialog.close();
+        try {
+          const {clearWeights}=await import("./assistant.js");
+          toast(await clearWeights()?"Chat download removed":"No saved model found");
+        } finally {
+          await showModelStorage();
+        }
+      }
       break;
     case "clear":
       confirmation("Delete all local reports?", "erase");

@@ -79,6 +79,12 @@ export function explain(source, query) {
   let answer;
   if (kind === "markers" || task === "manual_count") answer = manual;
   else if (
+    task === "green" &&
+    /pixels changed|percentage changed|was the (change|difference)/i.test(query)
+  )
+    answer =
+      "This report measured visible green in one image. Compare two aligned views with Green cover change to see where pixels gained or lost green.";
+  else if (
     kind === "pixels" &&
     !["green", "difference", "green_change", "aligned"].includes(task)
   ) {

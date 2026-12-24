@@ -3,8 +3,8 @@
 import numpy as np
 from PIL import Image
 
-from preprocessing.image_io import load_rgb
 from agent.tools.alignment import aligned_difference
+from preprocessing.image_io import load_rgb
 
 METHODS = {
     "composite": "Optical and radar false color",

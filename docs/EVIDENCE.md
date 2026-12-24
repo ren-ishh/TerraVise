@@ -14,6 +14,20 @@ Start with **Scene matches** for a broad view. For a smaller feature, select **F
 
 The public phone edition loads a compact EuroSAT classifier and runs measurements in the browser. It supports PNG and JPEG. The FastAPI edition provides the larger models, GeoTIFF support and open-ended questions. Uploaded files go to that server for preview and analysis. Both editions can save reports in the current browser. Disable history or clear local reports in Settings on shared devices.
 
+### Align and inspect a pair
+
+Open **Compare → Rural crossroads → Align & compare**. TerraVise estimates the displacement of B relative to A. Positive x points right, positive y points down. Only overlapping pixels are compared. The original **Pixel difference** tool remains available for images that are already registered.
+
+The server accepts `task=aligned` with two equal-sized optical images. Use the same scale and orientation. The analysis grid has a maximum long side of 1,024 pixels and a minimum short side of 64 pixels. Normalized cross-correlation compares luminance at fixed interior points for integer offsets up to one sixteenth of the shorter side, capped at 24 pixels. Weak and ambiguous matches, peaks outside the search window and matches without support in at least three quarters of the image return an inconclusive report. These thresholds are heuristics. The procedure cannot correct rotation, terrain distortion, perspective or scale differences.
+
+On the bundled crossroads pair, the estimated B offset is (+4, +5) grid pixels. With the same 63,252 reference pixels, 11,464 exceeded the RGB threshold before adjustment and 8,304 afterward. Both numbers measure color differences. Neither establishes a physical change. The other two bundled comparison pairs produce inconclusive alignment results.
+
+Select **Inspect & count** to compare layers, fade the result against the input, zoom, or place markers. Arrow keys move the crosshair, Shift moves ten pixels and Enter places a marker in Count mode. **Done** updates the current report. Closing without applying discards edits. A saved review records up to 500 distinct points in zero-based evidence pixels with a top-left origin. The annotated PNG is a marked copy. The JSON retains the original image evidence, any model estimate, the manual count and the coordinates separately. The manual count tool starts with no predictions. A human checks every point.
+
+**Explain result** and questions such as “How many pixels changed?” use recorded values directly in the workspace. These replies link back to the source report and require no model download. The browser keeps the optional language model in 8 MiB parts where storage permits. **Settings → Local chat model** removes the download independently of report history.
+
+Run `python scripts/check_alignment.py` with Node 22.12 or later to compare both implementations using identical decoded pixels. Run `python scripts/check_inspector.py` with Playwright and the local server to exercise review, export and history.
+
 ### Text and follow-ups
 
 With one image attached, ask “Is this a forest?” to see where forest ranks among the available scene classes. The question concerns the overall scene. A small patch of trees may still be present when the leading label is river. Select a smaller area to check.
