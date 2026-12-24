@@ -5,10 +5,10 @@ installed Chromium executable. No model downloads or synthetic AI answers.
 """
 import os
 from shutil import which
+
 from playwright.sync_api import expect, sync_playwright
 
 URL = os.getenv("TERRAVISE_URL", "http://localhost:4000/")
-PREVIEW = "/preview/" in URL
 
 
 def act(page, key):
@@ -45,6 +45,7 @@ with sync_playwright() as p:
     page.on("pageerror", lambda e: errors.append(str(e)))
     page.goto(URL)
     page.wait_for_selector("#mobile-nav a")
+    PREVIEW = page.locator("body").get_attribute("data-runtime") == "device"
     assert page.locator("#mobile-nav a").count() == 4
     check_targets(page, "#mobile-nav a, #collapse, #bell, .tools button")
     assert page.locator("#mobile-nav [aria-current=page]").inner_text() == "Analyze"
@@ -78,11 +79,10 @@ with sync_playwright() as p:
     page.wait_for_selector(".selected")
     page.locator('#mobile-nav a[href="#history"]').click()
     page.wait_for_selector(".entry")
-    if not PREVIEW:
-        go(page, "analysis")
-        act(page, "new")
+    go(page, "analysis")
+    act(page, "new")
     go(page, "library")
-    act(page, "sample:4")
+    page.get_by_role("button", name="Rural crossroads", exact=False).click()
     page.wait_for_selector(".split")
     assert page.locator(".tile").count() == 2
     page.locator(".split input").fill("25")
@@ -115,7 +115,7 @@ with sync_playwright() as p:
     page.locator('[data-act="mode"]').click()
     page.wait_for_selector("dialog[open]")
     assert page.locator("dialog").bounding_box()["width"] <= 320
-    act(page, "use:optical_sar")
+    act(page, "use:aligned" if PREVIEW else "use:optical_sar")
     check_targets(page, ".tools button")
     no_overflow(page, 320)
     page.locator("#question").blur()

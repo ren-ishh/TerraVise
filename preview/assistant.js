@@ -3,23 +3,64 @@ const MODEL = "unsloth/Qwen3-0.6B-GGUF";
 const REVISION = "50968a4468ef4233ed78cd7c3de230dd1d61a56b";
 const URL_GGUF = `https://huggingface.co/${MODEL}/resolve/${REVISION}/Qwen3-0.6B-Q4_K_M.gguf`;
 const SIZE = 396705472;
+const CACHE = "terravise-llm-v1";
 let model;
+
+// Some browsers reject one large Cache entry. Use bounded Blob slices, keeping
+// the revision in each key. A partial set is never treated as a valid model.
+const PART = 8 * 1024 * 1024;
+const pieces = Array.from({ length: Math.ceil(SIZE / PART) }, (_, index) => ({
+  url: URL_GGUF + "?part=" + index,
+  start: index * PART,
+  end: Math.min(SIZE, (index + 1) * PART),
+}));
+export async function cachedWeights() {
+  if (!("caches" in globalThis)) return null;
+  try {
+    if (!(await caches.has(CACHE))) return false;
+    const keys = new Set(
+      (await (await caches.open(CACHE)).keys()).map((r) => r.url),
+    );
+    return keys.has(URL_GGUF) || pieces.every((p) => keys.has(p.url));
+  } catch {
+    return null;
+  }
+}
+export async function clearWeights() {
+  // This cache contains only the TerraVise chat checkpoint.
+  return caches.delete(CACHE);
+}
+async function readCache(cache, signal) {
+  const legacy = await cache.match(URL_GGUF);
+  if (legacy) {
+    const blob = await legacy.blob();
+    if (blob.size === SIZE) return blob;
+    await cache.delete(URL_GGUF);
+  }
+  const slices = [];
+  for (const { url, start, end } of pieces) {
+    if (signal.aborted) return;
+    const hit = await cache.match(url);
+    if (!hit) return;
+    const slice = await hit.blob();
+    if (slice.size !== end - start) return;
+    slices.push(slice);
+  }
+  return new Blob(slices);
+}
 const url = (name) => new URL("./assets/chat/" + name, import.meta.url).href;
 
 async function weights(signal, update) {
   let cache;
   try {
-    cache = await caches.open("terravise-llm-v1");
-    const hit = await cache.match(URL_GGUF);
-    if (hit) {
-      const blob = await hit.blob();
-      if (blob.size === SIZE) return blob;
-    }
+    cache = await caches.open(CACHE);
+    const saved = await readCache(cache, signal);
+    if (saved) return saved;
   } catch {
     /* Private tabs may not support persistent storage. */
   }
   update(
-    "Downloading the local chat model · 397 MB once. Your messages stay on this device.",
+    "Downloading the local chat model · 397 MB. Your messages stay on this device.",
   );
   const response = await fetch(URL_GGUF, {
     signal,
@@ -27,29 +68,45 @@ async function weights(signal, update) {
     referrerPolicy: "no-referrer",
   });
   if (!response.ok) throw Error("The local model download failed.");
-  const reader = response.body.getReader();
+  const length = Number(response.headers.get("content-length"));
+  if (length && length !== SIZE) throw Error("Unexpected chat model size.");
+  // Let the browser spool the stream to a Blob. Holding every chunk in JS
+  // while constructing a duplicate Blob can double peak memory on smaller devices.
   let read = 0,
     previous = 0;
-  const chunks = [];
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    chunks.push(value);
-    read += value.byteLength;
-    if (read > SIZE) throw Error("Unexpected chat model size.");
-    const percent = Math.floor((100 * read) / SIZE);
-    if (percent !== previous) {
-      previous = percent;
-      update(`Preparing local chat · ${percent}% of 397 MB downloaded`);
+  const stream =
+    typeof TransformStream === "undefined"
+      ? response.body
+      : response.body.pipeThrough(
+          new TransformStream({
+            transform(value, controller) {
+              read += value.byteLength;
+              if (read > SIZE) throw Error("Unexpected chat model size.");
+              const percent = Math.floor((100 * read) / SIZE);
+              if (percent !== previous) {
+                previous = percent;
+                update(
+                  `Preparing local chat · ${percent}% of 397 MB downloaded`,
+                );
+              }
+              controller.enqueue(value);
+            },
+          }),
+        );
+  const blob = await new Response(stream).blob();
+  if (blob.size !== SIZE) throw Error("The download was interrupted.");
+  if (signal.aborted) throw new DOMException("Stopped", "AbortError");
+  if (cache) {
+    update("Saving the model for future chats…");
+    try {
+      for (const { url, start, end } of pieces) {
+        if (signal.aborted) throw new DOMException("Stopped", "AbortError");
+        await cache.put(url, new Response(blob.slice(start, end)));
+      }
+    } catch {
+      // Never leave hundreds of MB of unusable slices after a quota failure.
+      await clearWeights().catch(() => {});
     }
-  }
-  if (read !== SIZE) throw Error("The download was interrupted.");
-  const blob = new Blob(chunks);
-  chunks.length = 0;
-  try {
-    await cache?.put(URL_GGUF, new Response(blob));
-  } catch {
-    /* Run in memory. */
   }
   return blob;
 }

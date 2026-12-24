@@ -1,4 +1,5 @@
 {
+  "type": "module",
   "dependencies": {
     "@wllama/wllama": "4.1.0",
     "@wllama/wllama-compat": "4.1.0"

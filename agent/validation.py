@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Sequence
 
 from PIL import Image
 
@@ -17,8 +17,8 @@ from preprocessing.image_io import (
 
 SUPPORTED_EXTENSIONS = {".tif", ".tiff", ".png", ".jpg", ".jpeg"}
 GEOTIFF_EXTENSIONS = {".tif", ".tiff"}
-SINGLE_IMAGE_TASKS = {"scene", "vqa", "captioning", "grounding", "statistics", "green"}
-PAIRED_IMAGE_TASKS = {"change_detection", "optical_sar", "difference", "composite", "green_change"}
+SINGLE_IMAGE_TASKS = {"manual_count", "scene", "vqa", "captioning", "grounding", "statistics", "green"}
+PAIRED_IMAGE_TASKS = {"change_detection", "optical_sar", "difference", "aligned", "composite", "green_change"}
 SUPPORTED_TASKS = SINGLE_IMAGE_TASKS | PAIRED_IMAGE_TASKS
 SUPPORTED_MODALITIES = {"optical", "sar"}
 
@@ -44,6 +44,7 @@ _EXPECTED_PIL_FORMATS = {
 }
 
 _TASK_LABELS = {
+    "manual_count": "Count by hand",
     "scene": "Scene matches",
     "statistics": "Image statistics", "green": "Green cover",
     "vqa": "VQA",
@@ -80,7 +81,7 @@ def _validate_task_and_count(task: str, count: int) -> Validation | None:
                 False,
                 f"{_TASK_LABELS[task]} requires exactly 1 image; received {count}.",
             )
-    elif task in {"change_detection", "difference", "green_change"} and count != 2:
+    elif task in {"change_detection", "difference", "aligned", "green_change"} and count != 2:
         return Validation(False, "Change detection requires 2 images from different dates.")
     elif task in {"optical_sar", "composite"} and count != 2:
         return Validation(False, "Optical-SAR fusion requires 1 Optical image and 1 SAR image.")
@@ -113,7 +114,7 @@ def _validate_modalities(
                 False,
                 "Optical-SAR fusion requires 1 Optical image and 1 SAR image.",
             )
-    if task in {"scene", "vqa", "captioning", "grounding", "green", "green_change", "change_detection"} and "sar" in selected:
+    if task in {"scene", "vqa", "captioning", "grounding", "green", "green_change", "aligned", "change_detection"} and "sar" in selected:
         return Validation(False, "This tool requires optical imagery. Choose RGB statistics or pixel difference for SAR.")
     return None
 
@@ -198,6 +199,8 @@ def _validate_standard_image(
             # Decode after the dimension check so truncated files are
             # rejected here rather than inside a model tool.
             image.load()
+            if image.getexif().get(274) in {5,6,7,8}:
+                return image.height, image.width
             return image.size
     except Exception:
         return Validation(
@@ -250,6 +253,11 @@ def validate_inputs(
         except Exception:
             return Validation(False, f"Could not read {name}. The uploaded file is not readable.")
 
+    if task == "aligned":
+        if sizes[0] != sizes[1] or min(sizes[0]) < 64 or min(sizes[0])*1024 < 64*max(sizes[0]):
+            return Validation(False, "Use two equal-sized optical images with at least 64 pixels per side on the analysis grid.")
+        if len(georefs) == 2 and georefs[0] != georefs[1]:
+            return Validation(False, "Reproject both GeoTIFFs to the same grid before checking small shifts.")
     if len(georefs) == 2 and georefs[0] != georefs[1]:
         warnings.append("GeoTIFF coordinates or bounds differ. Images were not reprojected or registered.")
     if len(sizes) >= 2 and sizes[0] != sizes[1]:

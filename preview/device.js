@@ -1,3 +1,5 @@
+import { manualAnswer } from "./findings.js";
+import { alignedDifference } from "./alignment.js";
 import { classify } from "./inference.js";
 import { modes, scenes } from "./catalog.js";
 import {
@@ -62,7 +64,7 @@ export async function localPost(path, body, signal) {
   if (task === "composite" && body.get("modality1") === body.get("modality2"))
     throw Error("Select one optical and one SAR image.");
   if (
-    ["scene", "green", "green_change"].includes(task) &&
+    ["scene", "green", "green_change", "aligned"].includes(task) &&
     [body.get("modality1"), body.get("modality2")].includes("SAR")
   )
     throw Error("Select an optical image for this tool.");
@@ -100,7 +102,14 @@ export async function localPost(path, body, signal) {
         );
       }
     }
-  } else report = measure(task, a, b, body);
+  } else if (task === "manual_count") {
+    report = {
+      answer: manualAnswer(0),
+      confidence_definition:
+        "Only points you mark are counted. Review the image for duplicates and missed features.",
+    };
+  } else if (task === "aligned") report = alignedDifference(a, b);
+  else report = measure(task, a, b, body);
   if (signal?.aborted) throw new DOMException("Stopped", "AbortError");
   return {
     ...report,
@@ -113,7 +122,9 @@ export async function localPost(path, body, signal) {
       model_used:
         task === "scene"
           ? "TerraVise · EuroSAT RGB"
-          : "On-device RGB measurement",
+          : task === "manual_count"
+            ? "Manual count"
+            : "On-device RGB measurement",
       router_score_method: mode === "auto" ? "local-keywords" : "manual",
       router_confidence: null,
       input_images: pair ? 2 : 1,

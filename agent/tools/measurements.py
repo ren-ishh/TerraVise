@@ -3,6 +3,7 @@
 import numpy as np
 from PIL import Image
 
+from agent.tools.alignment import aligned_difference
 from preprocessing.image_io import load_rgb
 
 METHODS = {
@@ -10,6 +11,8 @@ METHODS = {
     "statistics": "RGB & luminance statistics",
     "green": "Visible green excess",
     "green_change": "Visible green gain and loss",
+    "manual_count": "Manual count",
+    "aligned": "Translation alignment and RGB difference",
     "difference": "Absolute RGB difference",
 }
 
@@ -55,6 +58,15 @@ def measure(task, files, modalities):
         "Source": f"{original[0]} × {original[1]}",
         "Analysis grid": f"{image.width} × {image.height}",
     }
+    if task == "manual_count":
+        return {
+            "answer": "No points marked yet. Open Inspect & count and tap each feature once. Choose Done to attach the total and coordinates to this report.",
+            "confidence": None,
+            "confidence_definition": "Only points you mark are counted. Review the image for duplicates and missed features.",
+            "evidence_image": image,
+        }
+    if task == "aligned":
+        return aligned_difference(image, preview(1)[0], metrics)
     if task == "composite":
         second, _ = preview(1)
         optical, radar = (
@@ -83,6 +95,7 @@ def measure(task, files, modalities):
             {
                 "Green in A": f"{100 * a.mean():.2f}%",
                 "Green in B": f"{100 * b.mean():.2f}%",
+                "Marked pixels": f"{(gained | lost).sum():,} / {a.size:,}",
                 "Gained": f"{100 * gained.mean():.2f}%",
                 "Lost": f"{100 * lost.mean():.2f}%",
             }

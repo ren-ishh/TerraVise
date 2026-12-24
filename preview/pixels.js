@@ -61,6 +61,18 @@ export function sceneSubject(query) {
 }
 
 export function requestTask(query) {
+  if (
+    /^(?:please )?(?:align (?:and compare |& compare )?(?:the |these |both )?(?:images|scenes|photos)|align (?:and|&) compare|aligned (?:pixel )?difference[s]?|correct (?:small )?shifts?)[.!?]*$/i.test(
+      query.trim(),
+    )
+  )
+    return "aligned";
+  if (
+    /^(?:please )?(?:how many|count)(?: the)? (?:buildings|houses|trees|cars|trucks|boats|vehicles|roads|planes|airplanes|fields|bridges|ships|objects|features|structures)(?: are there| are visible| can you see)?(?: in (?:the|this) (?:image|view|photo))?[.!?]*$/i.test(
+      query.trim(),
+    )
+  )
+    return "manual_count";
   if (sceneSubject(query)) return "scene";
   if (/green (cover|excess|pixels)|excess green|greenness/i.test(query))
     return /\b(change[ds]?|gain(ed)?|loss|lost|increase[ds]?|decrease[ds]?|compare|before|after|between|over time|difference)\b/i.test(
@@ -199,6 +211,7 @@ export function measure(task, a, b, body) {
     Object.assign(metrics, {
       "Green in A": percent(before),
       "Green in B": percent(after),
+      "Marked pixels": marked.toLocaleString() + " / " + n.toLocaleString(),
       Gained: percent(gained),
       Lost: percent(lost),
     });
