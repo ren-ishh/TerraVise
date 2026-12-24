@@ -110,6 +110,191 @@ def test_model_cache_falls_back_to_base_when_rsvqa_checkpoint_is_missing(
     assert model_cache.get_active_blip_vqa_model_id() == model_cache.BLIP_VQA_BASE_ID
 
 
+def test_model_cache_handles_incomplete_and_corrupt_rsvqa_checkpoint(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from agent.tools import model_cache
+
+    incomplete = tmp_path / "incomplete_rsvqa"
+    incomplete.mkdir()
+    (incomplete / "config.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(model_cache, "BLIP_VQA_RSVQA_DIR", incomplete)
+    monkeypatch.setattr(model_cache, "BLIP_VQA_LORA_DIR", tmp_path / "no-lora")
+    monkeypatch.setattr(model_cache, "_active_vqa_model_id", "stale")
+    calls: list[tuple[str, str, dict[str, Any]]] = []
+    _install_mock_blip_loaders(monkeypatch, calls)
+    model_cache.load_blip_models.cache_clear()
+    try:
+        model_cache.load_blip_models()
+    finally:
+        model_cache.load_blip_models.cache_clear()
+    assert model_cache.get_active_blip_vqa_model_id() == model_cache.BLIP_VQA_BASE_ID
+
+    corrupt = tmp_path / "corrupt_rsvqa"
+    corrupt.mkdir()
+    (corrupt / "config.json").write_text("{}", encoding="utf-8")
+    (corrupt / "model.safetensors").write_bytes(b"corrupt")
+    monkeypatch.setattr(model_cache, "BLIP_VQA_RSVQA_DIR", corrupt)
+    monkeypatch.setattr(model_cache, "_active_vqa_model_id", "stale")
+
+    calls_corrupt: list[tuple[str, str, dict[str, Any]]] = []
+    _install_mock_blip_loaders(monkeypatch, calls_corrupt)
+    orig_vqa = sys.modules["transformers"].BlipForQuestionAnswering
+
+    class CorruptLocalVQA:
+        @classmethod
+        def from_pretrained(cls, model_id: str, **kwargs: Any) -> Any:
+            if model_id == str(corrupt):
+                raise OSError("corrupt safetensors")
+            return orig_vqa.from_pretrained(model_id, **kwargs)
+
+    sys.modules["transformers"].BlipForQuestionAnswering = CorruptLocalVQA
+    model_cache.load_blip_models.cache_clear()
+    try:
+        with pytest.warns(RuntimeWarning, match="falling back"):
+            model_cache.load_blip_models()
+    finally:
+        model_cache.load_blip_models.cache_clear()
+    assert model_cache.get_active_blip_vqa_model_id() == model_cache.BLIP_VQA_BASE_ID
+
+
+def test_trace_logger_reports_active_vqa_checkpoint(monkeypatch: pytest.MonkeyPatch) -> None:
+    from agent import trace_logger
+
+    monkeypatch.setattr(trace_logger, "get_active_blip_vqa_model_id", lambda: "models/blip_vqa_rsvqa")
+    active = trace_logger.make_trace("vqa", None, 1, 0.9, "passed", "yes", {"vqa": 0.9}, "manual")
+    assert active["model_used"] == "models/blip_vqa_rsvqa"
+
+    monkeypatch.setattr(trace_logger, "get_active_blip_vqa_model_id", lambda: "Salesforce/blip-vqa-base")
+    base = trace_logger.make_trace("vqa", None, 1, 0.9, "passed", "yes", {"vqa": 0.9}, "manual")
+    assert base["model_used"] == "Salesforce/blip-vqa-base"
+
+    blocked = trace_logger.make_trace(
+        "vqa", None, 0, None, "failed", "missing", {}, "manual", status="blocked"
+    )
+    assert blocked["model_used"] is None
+
+
+def test_fusion_loads_per_class_thresholds_and_falls_back(tmp_path: Path) -> None:
+    from agent.tools.paired_image import load_per_class_thresholds, run_optical_sar_fusion
+
+    classes = ["Arable land", "Inland waters", "Urban fabric"]
+    defaults, loaded = load_per_class_thresholds(
+        classes, default_threshold=0.5, metrics_path=tmp_path / "missing.json"
+    )
+    assert loaded is False
+    assert defaults == {name: 0.5 for name in classes}
+
+    bad_json = tmp_path / "bad.json"
+    bad_json.write_text("{not-json", encoding="utf-8")
+    defaults, loaded = load_per_class_thresholds(classes, metrics_path=bad_json)
+    assert loaded is False
+    assert defaults == {name: 0.5 for name in classes}
+
+    metrics_file = tmp_path / "metrics.json"
+    metrics_file.write_text(
+        json.dumps(
+            {
+                "per_class_thresholds": {
+                    "Arable land": 0.65,
+                    "Inland waters": 0.30,
+                    "Urban fabric": 1.5,  # invalid; falls back to 0.5
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    resolved, loaded = load_per_class_thresholds(classes, metrics_path=metrics_file)
+    assert loaded is True
+    assert resolved == {"Arable land": 0.65, "Inland waters": 0.30, "Urban fabric": 0.5}
+
+    torch = pytest.importorskip("torch")
+
+    class FakeFusionModel:
+        def __call__(self, _opt: Any, _sar: Any) -> Any:
+            # Sigmoid probs: ~0.60, ~0.35, ~0.40
+            return torch.logit(torch.tensor([[0.60, 0.35, 0.40]]))
+
+    img = png_bytes((16, 16))
+    result = run_optical_sar_fusion(
+        img,
+        "opt.png",
+        img,
+        "sar.png",
+        ["Optical", "SAR"],
+        metrics_path=metrics_file,
+        _model_bundle=(FakeFusionModel(), classes, 0.5, "cpu"),
+    )
+    assert {"answer", "evidence_image", "confidence", "confidence_definition"} <= result.keys()
+    assert isinstance(result["evidence_image"], Image.Image)
+    assert result["confidence"] == pytest.approx(0.60, abs=1e-4)
+    # Only Inland waters (0.35 >= 0.30) passes its per-class threshold;
+    # Arable land (0.60 < 0.65) and Urban fabric (0.40 < 0.50) do not.
+    assert "Inland waters" in result["answer"]
+    assert "Arable land" not in result["answer"]
+    assert "Urban fabric" not in result["answer"]
+
+    fallback_result = run_optical_sar_fusion(
+        img,
+        "opt.png",
+        img,
+        "sar.png",
+        ["Optical", "SAR"],
+        metrics_path=tmp_path / "absent.json",
+        _model_bundle=(FakeFusionModel(), classes, 0.5, "cpu"),
+    )
+    assert "Arable land" in fallback_result["answer"]
+    assert "Inland waters" not in fallback_result["answer"]
+    assert fallback_result["thresholds_source"] == "default"
+
+
+def test_tune_per_class_thresholds_preserves_precision() -> None:
+    np = pytest.importorskip("numpy")
+    from scripts.evaluate_benchmarks import tune_per_class_thresholds
+
+    # Class 0 has a clear recall win at ~0.35 with 100% precision.
+    # Class 1 is cleanly separated at ~0.65 to eliminate a false positive at 0.55.
+    probs = np.array(
+        [
+            [0.36, 0.80],
+            [0.38, 0.78],
+            [0.37, 0.75],
+            [0.62, 0.55],
+            [0.70, 0.20],
+            [0.10, 0.15],
+            [0.12, 0.10],
+            [0.08, 0.12],
+            [0.05, 0.08],
+            [0.09, 0.05],
+        ],
+        dtype=np.float32,
+    )
+    targets = np.array(
+        [
+            [1, 1],
+            [1, 1],
+            [1, 1],
+            [1, 0],
+            [1, 0],
+            [0, 0],
+            [0, 0],
+            [0, 0],
+            [0, 0],
+            [0, 0],
+        ],
+        dtype=np.float32,
+    )
+    tuning = tune_per_class_thresholds(probs, targets, ["Class A", "Class B"], min_positives=3)
+    base = tuning["baseline_val"]
+    tuned = tuning["tuned_val"]
+    assert tuned["micro_f1"] > base["micro_f1"]
+    assert tuned["macro_f1"] > base["macro_f1"]
+    assert tuned["exact_match_accuracy"] > base["exact_match_accuracy"]
+    assert tuned["micro_precision"] >= base["micro_precision"]
+    assert tuned["macro_precision"] >= base["macro_precision"]
+
+
 @pytest.fixture
 def client() -> TestClient:
     return TestClient(backend_main.app)

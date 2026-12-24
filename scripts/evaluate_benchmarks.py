@@ -41,8 +41,10 @@ def _report_path(path: Path) -> str:
 
 from agent.tools.model_cache import load_clip_model
 from agent.tools.paired_image import (
+    DEFAULT_FUSION_METRICS_PATH,
     OpticalSARFusion,
     load_fusion_checkpoint,
+    load_per_class_thresholds,
     run_optical_sar_fusion,
 )
 from preprocessing.image_io import _scale_band, normalize_sar_band
@@ -179,13 +181,161 @@ def export_demo_samples(repo_root: Path = REPO_ROOT) -> dict[str, Any]:
     return manifest
 
 
-def evaluate_bigearthnet_test(
+def compute_multilabel_threshold_metrics(
+    probs: np.ndarray,
+    targets: np.ndarray,
+    thresholds: float | Sequence[float] | np.ndarray = 0.5,
+) -> dict[str, float]:
+    """Compute multi-label accuracy, exact match, F1, precision, recall, and mAP."""
+    from sklearn.metrics import average_precision_score, f1_score, precision_score, recall_score
+
+    thr = np.asarray(thresholds, dtype=np.float32)
+    preds = (probs >= thr).astype(np.int32)
+    y_true = (targets >= 0.5).astype(np.int32)
+
+    aps: list[float] = []
+    for col in range(y_true.shape[1]):
+        if 0 < y_true[:, col].sum() < y_true.shape[0]:
+            aps.append(float(average_precision_score(y_true[:, col], probs[:, col])))
+
+    return {
+        "label_accuracy": float((preds == y_true).mean()),
+        "exact_match_accuracy": float((preds == y_true).all(axis=1).mean()),
+        "micro_f1": float(f1_score(y_true, preds, average="micro", zero_division=0)),
+        "macro_f1": float(f1_score(y_true, preds, average="macro", zero_division=0)),
+        "micro_precision": float(precision_score(y_true, preds, average="micro", zero_division=0)),
+        "micro_recall": float(recall_score(y_true, preds, average="micro", zero_division=0)),
+        "macro_precision": float(precision_score(y_true, preds, average="macro", zero_division=0)),
+        "macro_recall": float(recall_score(y_true, preds, average="macro", zero_division=0)),
+        "map": float(np.mean(aps)) if aps else 0.0,
+    }
+
+
+def tune_per_class_thresholds(
+    probs: np.ndarray,
+    targets: np.ndarray,
+    class_names: Sequence[str],
+    *,
+    default_threshold: float = 0.5,
+    min_threshold: float = 0.10,
+    max_threshold: float = 0.90,
+    num_steps: int = 81,
+    min_positives: int = 5,
+    precision_tolerance: float = 0.0,
+) -> dict[str, Any]:
+    """Tune validation per-class thresholds to boost F1/exact-match without hurting precision.
+
+    For each class with at least ``min_positives`` validation examples:
+      - Candidate thresholds must keep per-class precision >= baseline precision
+        (within ``precision_tolerance``).
+      - When lowering a threshold adds positive predictions, the marginal
+        precision of those added predictions must meet or exceed the baseline
+        global micro-precision so global precision never degrades.
+      - Among eligible thresholds, select the highest F1 (breaking ties by
+        proximity to ``default_threshold``).
+    """
+    from sklearn.metrics import precision_score
+
+    probs_arr = np.asarray(probs, dtype=np.float32)
+    y_true = (np.asarray(targets) >= 0.5).astype(np.int32)
+    if probs_arr.shape != y_true.shape:
+        raise ValueError(f"probs shape {probs_arr.shape} does not match targets shape {y_true.shape}.")
+    if probs_arr.shape[1] != len(class_names):
+        raise ValueError(
+            f"Expected {len(class_names)} class columns, got {probs_arr.shape[1]}."
+        )
+
+    baseline_preds = (probs_arr >= default_threshold).astype(np.int32)
+    base_micro_prec = float(precision_score(y_true, baseline_preds, average="micro", zero_division=0))
+    baseline_metrics = compute_multilabel_threshold_metrics(probs_arr, y_true, default_threshold)
+
+    grid = np.linspace(min_threshold, max_threshold, num_steps)
+    tuned = np.full(len(class_names), float(default_threshold), dtype=np.float32)
+    per_class_stats: dict[str, dict[str, Any]] = {}
+
+    for col, name in enumerate(class_names):
+        yt = y_true[:, col]
+        n_pos = int(yt.sum())
+        pc = probs_arr[:, col]
+        yp0 = baseline_preds[:, col]
+        tp0 = int((yp0 & yt).sum())
+        fp0 = int((yp0 & (1 - yt)).sum())
+        fn0 = int(((1 - yp0) & yt).sum())
+        prec0 = tp0 / (tp0 + fp0) if (tp0 + fp0) > 0 else 0.0
+        rec0 = tp0 / (tp0 + fn0) if (tp0 + fn0) > 0 else 0.0
+        f1_0 = (2.0 * tp0 / (2.0 * tp0 + fp0 + fn0)) if (2 * tp0 + fp0 + fn0) > 0 else 0.0
+
+        best_t = float(default_threshold)
+        best_f1 = f1_0
+        best_prec = prec0
+        best_rec = rec0
+
+        if n_pos >= min_positives:
+            for raw_t in grid:
+                t = float(raw_t)
+                yp = (pc >= t).astype(np.int32)
+                tp = int((yp & yt).sum())
+                fp = int((yp & (1 - yt)).sum())
+                fn = int(((1 - yp) & yt).sum())
+                if tp == 0:
+                    continue
+                prec = tp / (tp + fp)
+                rec = tp / (tp + fn)
+                f1 = 2.0 * tp / (2.0 * tp + fp + fn)
+                # Guard per-class precision against regression.
+                if (tp0 + fp0) > 0 and prec + 1e-12 < prec0 - precision_tolerance:
+                    continue
+                # Guard global micro-precision when adding predictions (avoids Simpson's paradox).
+                delta_tp = tp - tp0
+                delta_fp = fp - fp0
+                if delta_tp + delta_fp > 0:
+                    marginal_prec = delta_tp / (delta_tp + delta_fp)
+                    if marginal_prec + 1e-12 < base_micro_prec - precision_tolerance:
+                        continue
+                if f1 > best_f1 + 1e-6 or (
+                    abs(f1 - best_f1) <= 1e-6
+                    and abs(t - default_threshold) < abs(best_t - default_threshold)
+                ):
+                    best_t = t
+                    best_f1 = f1
+                    best_prec = prec
+                    best_rec = rec
+
+        tuned[col] = best_t
+        per_class_stats[str(name)] = {
+            "val_positives": n_pos,
+            "threshold": round(best_t, 4),
+            "baseline_precision": round(prec0, 5),
+            "baseline_recall": round(rec0, 5),
+            "baseline_f1": round(f1_0, 5),
+            "tuned_precision": round(best_prec, 5),
+            "tuned_recall": round(best_rec, 5),
+            "tuned_f1": round(best_f1, 5),
+        }
+
+    tuned_metrics = compute_multilabel_threshold_metrics(probs_arr, y_true, tuned)
+    return {
+        "per_class_thresholds": {
+            str(name): round(float(val), 4) for name, val in zip(class_names, tuned)
+        },
+        "default_threshold": float(default_threshold),
+        "min_positives": int(min_positives),
+        "precision_tolerance": float(precision_tolerance),
+        "baseline_val": baseline_metrics,
+        "tuned_val": tuned_metrics,
+        "per_class_stats": per_class_stats,
+    }
+
+
+def collect_fusion_predictions(
     checkpoint_path: Path,
     dataset_dir: Path,
+    *,
+    split: str = "validation",
     max_samples: int | None = None,
     batch_size: int = 64,
-) -> dict[str, Any]:
-    """Evaluate the trained OpticalSARFusion checkpoint on the held-out BigEarthNet test split."""
+) -> tuple[np.ndarray, np.ndarray, list[str], dict[str, Any]]:
+    """Run OpticalSARFusion inference over a BigEarthNet split and return probabilities and targets."""
     import pandas as pd
     from transformers import CLIPVisionConfig, CLIPVisionModelWithProjection
 
@@ -193,15 +343,14 @@ def evaluate_bigearthnet_test(
     ckpt = load_fusion_checkpoint(checkpoint_path)
     class_names = ckpt["class_names"]
     class_to_idx = {name: i for i, name in enumerate(class_names)}
-    threshold = ckpt["threshold"]
 
     df = pd.read_parquet(dataset_dir / "metadata_lithuania_summer.parquet")
-    test_df = df[df["split"] == "test"]
-    if max_samples is not None and len(test_df) > max_samples:
-        test_df = test_df.sample(n=max_samples, random_state=42)
+    split_df = df[df["split"] == split]
+    if max_samples is not None and len(split_df) > max_samples:
+        split_df = split_df.sample(n=max_samples, random_state=42)
 
     rows: list[tuple[str, str, np.ndarray]] = []
-    for _, rec in test_df.iterrows():
+    for _, rec in split_df.iterrows():
         vec = np.zeros(len(class_names), dtype=np.float32)
         for lbl in rec["labels"]:
             if str(lbl) in class_to_idx:
@@ -233,14 +382,115 @@ def evaluate_bigearthnet_test(
     model = model.to(device).eval()
 
     criterion = torch.nn.BCEWithLogitsLoss()
-    metrics = evaluate_model(model, loader, criterion, device, threshold=threshold)
+    total_loss = 0.0
+    total_items = 0
+    all_probs: list[np.ndarray] = []
+    all_targets: list[np.ndarray] = []
+    with torch.inference_mode():
+        for opt_x, sar_x, targets in loader:
+            opt_x = opt_x.to(device, non_blocking=True)
+            sar_x = sar_x.to(device, non_blocking=True)
+            targets_dev = targets.to(device, non_blocking=True)
+            logits = model(opt_x, sar_x)
+            loss = criterion(logits, targets_dev)
+            bs = int(targets.shape[0])
+            total_loss += float(loss.item()) * bs
+            total_items += bs
+            all_probs.append(torch.sigmoid(logits).cpu().numpy())
+            all_targets.append(targets.numpy())
+
+    ckpt_info = dict(ckpt)
+    ckpt_info["eval_loss"] = total_loss / max(total_items, 1)
+    return np.concatenate(all_probs, axis=0), np.concatenate(all_targets, axis=0), class_names, ckpt_info
+
+
+def tune_bigearthnet_thresholds(
+    checkpoint_path: Path,
+    dataset_dir: Path,
+    *,
+    metrics_path: Path = DEFAULT_FUSION_METRICS_PATH,
+    max_samples: int | None = None,
+    batch_size: int = 64,
+    min_positives: int = 5,
+    precision_tolerance: float = 0.0,
+) -> dict[str, Any]:
+    """Tune per-class thresholds on the BigEarthNet validation split and save to metrics JSON."""
+    probs, targets, class_names, ckpt = collect_fusion_predictions(
+        checkpoint_path,
+        dataset_dir,
+        split="validation",
+        max_samples=max_samples,
+        batch_size=batch_size,
+    )
+    tuning = tune_per_class_thresholds(
+        probs,
+        targets,
+        class_names,
+        default_threshold=float(ckpt["threshold"]),
+        min_positives=min_positives,
+        precision_tolerance=precision_tolerance,
+    )
+    tuning["split"] = "validation"
+    tuning["num_samples"] = int(probs.shape[0])
+
+    existing: dict[str, Any] = {}
+    if metrics_path.is_file():
+        existing = json.loads(metrics_path.read_text(encoding="utf-8"))
+    existing["per_class_thresholds"] = tuning["per_class_thresholds"]
+    existing["threshold_tuning"] = {
+        k: v for k, v in tuning.items() if k != "per_class_thresholds"
+    }
+    metrics_path.parent.mkdir(parents=True, exist_ok=True)
+    metrics_path.write_text(json.dumps(existing, indent=2), encoding="utf-8")
+    return tuning
+
+
+def evaluate_bigearthnet_test(
+    checkpoint_path: Path,
+    dataset_dir: Path,
+    max_samples: int | None = None,
+    batch_size: int = 64,
+    per_class_thresholds: dict[str, float] | None = None,
+    metrics_path: Path = DEFAULT_FUSION_METRICS_PATH,
+) -> dict[str, Any]:
+    """Evaluate the trained OpticalSARFusion checkpoint on the held-out BigEarthNet test split."""
+    probs, targets, class_names, ckpt = collect_fusion_predictions(
+        checkpoint_path,
+        dataset_dir,
+        split="test",
+        max_samples=max_samples,
+        batch_size=batch_size,
+    )
+    threshold = float(ckpt["threshold"])
+    baseline_metrics = compute_multilabel_threshold_metrics(probs, targets, threshold)
+    baseline_metrics["loss"] = ckpt["eval_loss"]
+
+    if per_class_thresholds is not None:
+        thr_map = {str(n): float(per_class_thresholds.get(n, threshold)) for n in class_names}
+        loaded_tuned = True
+    else:
+        thr_map, loaded_tuned = load_per_class_thresholds(
+            class_names,
+            default_threshold=threshold,
+            metrics_path=metrics_path,
+        )
+
+    if loaded_tuned:
+        thr_vec = np.array([thr_map[n] for n in class_names], dtype=np.float32)
+        metrics = compute_multilabel_threshold_metrics(probs, targets, thr_vec)
+        metrics["loss"] = ckpt["eval_loss"]
+    else:
+        metrics = baseline_metrics
+
     return {
         "status": "evaluated",
         "dataset": "BigEarthNet v2.0 (reBEN Lithuania Summer LMDB)",
         "split": "test",
-        "num_evaluated": len(rows),
+        "num_evaluated": int(probs.shape[0]),
         "threshold": threshold,
+        "per_class_thresholds": thr_map if loaded_tuned else None,
         "metrics": metrics,
+        "baseline_threshold_metrics": baseline_metrics,
         "checkpoint_val_metrics": ckpt.get("metrics", {}),
     }
 
@@ -753,6 +1003,17 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help="HF model ID or local checkpoint directory for VRSBench evaluation.",
     )
     parser.add_argument("--skip-export-samples", action="store_true")
+    parser.add_argument(
+        "--tune-thresholds",
+        action="store_true",
+        help="Tune validation-split per-class thresholds and save to evaluation/optical_sar_training_metrics.json.",
+    )
+    parser.add_argument(
+        "--bigearthnet-max-val",
+        type=int,
+        default=0,
+        help="Max BigEarthNet validation tiles for threshold tuning (0 = all).",
+    )
     return parser.parse_args(argv)
 
 
@@ -761,11 +1022,24 @@ def main(argv: Sequence[str] | None = None) -> None:
     eval_dir = REPO_ROOT / "evaluation"
     eval_dir.mkdir(parents=True, exist_ok=True)
 
+    ckpt_path = REPO_ROOT / "models" / "optical_sar_fusion.pt"
+    metrics_path = eval_dir / "optical_sar_training_metrics.json"
+    tuned_thresholds: dict[str, float] | None = None
+    if args.tune_thresholds:
+        max_val = None if args.bigearthnet_max_val <= 0 else args.bigearthnet_max_val
+        tuning = tune_bigearthnet_thresholds(
+            ckpt_path,
+            REPO_ROOT / "datasets" / "bigearthnet_subset",
+            metrics_path=metrics_path,
+            max_samples=max_val,
+        )
+        tuned_thresholds = tuning["per_class_thresholds"]
+        print(json.dumps(tuning, indent=2))
+
     samples_manifest = None if args.skip_export_samples else export_demo_samples(REPO_ROOT)
     manifests = inspect_dataset_manifests(REPO_ROOT)
     (eval_dir / "dataset_split_manifests.json").write_text(json.dumps(manifests, indent=2), encoding="utf-8")
 
-    ckpt_path = REPO_ROOT / "models" / "optical_sar_fusion.pt"
     ckpt_info = {
         "path": "models/optical_sar_fusion.pt",
         "exists": ckpt_path.is_file(),
@@ -778,6 +1052,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         ckpt_path,
         REPO_ROOT / "datasets" / "bigearthnet_subset",
         max_samples=max_test,
+        per_class_thresholds=tuned_thresholds,
+        metrics_path=metrics_path,
     )
 
     if args.eval_rsvqa:
