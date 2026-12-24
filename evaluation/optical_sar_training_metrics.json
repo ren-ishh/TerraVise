@@ -31,8 +31,8 @@
     "batch_size": 16,
     "unfreeze_layers": 4,
     "head_lr": 0.0005,
-    "encoder_lr": 0.00002,
-    "min_lr": 0.000001,
+    "encoder_lr": 2e-05,
+    "min_lr": 1e-06,
     "scheduler": "cosine",
     "warmup_epochs": 1,
     "use_pos_weight": false,
@@ -136,7 +136,7 @@
     },
     {
       "epoch": 8,
-      "lr_head": 0.00005937191144181502,
+      "lr_head": 5.937191144181502e-05,
       "train_loss": 0.066344108932071,
       "val_label_accuracy": 0.89,
       "val_exact_match_accuracy": 0.274,
@@ -147,7 +147,7 @@
     },
     {
       "epoch": 9,
-      "lr_head": 0.000016046691113915878,
+      "lr_head": 1.6046691113915878e-05,
       "train_loss": 0.04610122655594967,
       "val_label_accuracy": 0.8875294117647059,
       "val_exact_match_accuracy": 0.258,
@@ -158,7 +158,7 @@
     },
     {
       "epoch": 10,
-      "lr_head": 0.000001,
+      "lr_head": 1e-06,
       "train_loss": 0.03495152740324332,
       "val_label_accuracy": 0.8888235294117647,
       "val_exact_match_accuracy": 0.258,
@@ -167,5 +167,250 @@
       "val_map": 0.5929104510372691,
       "val_loss": 0.35183867120742796
     }
-  ]
+  ],
+  "per_class_thresholds": {
+    "Arable land": 0.51,
+    "Beaches, dunes, sands": 0.5,
+    "Broad-leaved forest": 0.51,
+    "Complex cultivation patterns": 0.5,
+    "Coniferous forest": 0.58,
+    "Industrial or commercial units": 0.55,
+    "Inland waters": 0.31,
+    "Inland wetlands": 0.5,
+    "Land principally occupied by agriculture, with significant areas of natural vegetation": 0.55,
+    "Marine waters": 0.66,
+    "Mixed forest": 0.49,
+    "Moors, heathland and sclerophyllous vegetation": 0.5,
+    "Natural grassland and sparsely vegetated areas": 0.5,
+    "Pastures": 0.51,
+    "Permanent crops": 0.5,
+    "Transitional woodland, shrub": 0.5,
+    "Urban fabric": 0.56
+  },
+  "threshold_tuning": {
+    "default_threshold": 0.5,
+    "min_positives": 5,
+    "precision_tolerance": 0.0,
+    "baseline_val": {
+      "label_accuracy": 0.8872913929839926,
+      "exact_match_accuracy": 0.24772539288668322,
+      "micro_f1": 0.7285722655105747,
+      "macro_f1": 0.4874378216605725,
+      "micro_precision": 0.7374288425047438,
+      "micro_recall": 0.7199259001968276,
+      "macro_precision": 0.5009351405418561,
+      "macro_recall": 0.48019200487912655,
+      "map": 0.6125741243846669
+    },
+    "tuned_val": {
+      "label_accuracy": 0.8892862355860458,
+      "exact_match_accuracy": 0.2506203473945409,
+      "micro_f1": 0.7314251991737976,
+      "macro_f1": 0.49136996261311505,
+      "micro_precision": 0.7459075589792971,
+      "micro_recall": 0.7174945004052333,
+      "macro_precision": 0.5083776340914559,
+      "macro_recall": 0.48069463547022145,
+      "map": 0.6125741243846669
+    },
+    "per_class_stats": {
+      "Arable land": {
+        "val_positives": 1141,
+        "threshold": 0.51,
+        "baseline_precision": 0.86654,
+        "baseline_recall": 0.83085,
+        "baseline_f1": 0.84832,
+        "tuned_precision": 0.86869,
+        "tuned_recall": 0.8291,
+        "tuned_f1": 0.84843
+      },
+      "Beaches, dunes, sands": {
+        "val_positives": 0,
+        "threshold": 0.5,
+        "baseline_precision": 0.0,
+        "baseline_recall": 0.0,
+        "baseline_f1": 0.0,
+        "tuned_precision": 0.0,
+        "tuned_recall": 0.0,
+        "tuned_f1": 0.0
+      },
+      "Broad-leaved forest": {
+        "val_positives": 507,
+        "threshold": 0.51,
+        "baseline_precision": 0.38806,
+        "baseline_recall": 0.20513,
+        "baseline_f1": 0.26839,
+        "tuned_precision": 0.39615,
+        "tuned_recall": 0.20316,
+        "tuned_f1": 0.26858
+      },
+      "Complex cultivation patterns": {
+        "val_positives": 1322,
+        "threshold": 0.5,
+        "baseline_precision": 0.80346,
+        "baseline_recall": 0.87821,
+        "baseline_f1": 0.83918,
+        "tuned_precision": 0.80346,
+        "tuned_recall": 0.87821,
+        "tuned_f1": 0.83918
+      },
+      "Coniferous forest": {
+        "val_positives": 887,
+        "threshold": 0.58,
+        "baseline_precision": 0.80993,
+        "baseline_recall": 0.75423,
+        "baseline_f1": 0.78109,
+        "tuned_precision": 0.84326,
+        "tuned_recall": 0.73393,
+        "tuned_f1": 0.78481
+      },
+      "Industrial or commercial units": {
+        "val_positives": 109,
+        "threshold": 0.55,
+        "baseline_precision": 0.56667,
+        "baseline_recall": 0.46789,
+        "baseline_f1": 0.51256,
+        "tuned_precision": 0.6,
+        "tuned_recall": 0.46789,
+        "tuned_f1": 0.52577
+      },
+      "Inland waters": {
+        "val_positives": 265,
+        "threshold": 0.31,
+        "baseline_precision": 0.90338,
+        "baseline_recall": 0.70566,
+        "baseline_f1": 0.79237,
+        "tuned_precision": 0.90583,
+        "tuned_recall": 0.76226,
+        "tuned_f1": 0.82787
+      },
+      "Inland wetlands": {
+        "val_positives": 49,
+        "threshold": 0.5,
+        "baseline_precision": 0.0,
+        "baseline_recall": 0.0,
+        "baseline_f1": 0.0,
+        "tuned_precision": 0.0,
+        "tuned_recall": 0.0,
+        "tuned_f1": 0.0
+      },
+      "Land principally occupied by agriculture, with significant areas of natural vegetation": {
+        "val_positives": 902,
+        "threshold": 0.55,
+        "baseline_precision": 0.64238,
+        "baseline_recall": 0.75277,
+        "baseline_f1": 0.69321,
+        "tuned_precision": 0.65805,
+        "tuned_recall": 0.73392,
+        "tuned_f1": 0.69392
+      },
+      "Marine waters": {
+        "val_positives": 453,
+        "threshold": 0.66,
+        "baseline_precision": 0.98908,
+        "baseline_recall": 1.0,
+        "baseline_f1": 0.99451,
+        "tuned_precision": 0.99125,
+        "tuned_recall": 1.0,
+        "tuned_f1": 0.9956
+      },
+      "Mixed forest": {
+        "val_positives": 1109,
+        "threshold": 0.49,
+        "baseline_precision": 0.73703,
+        "baseline_recall": 0.74301,
+        "baseline_f1": 0.74001,
+        "tuned_precision": 0.73736,
+        "tuned_recall": 0.74932,
+        "tuned_f1": 0.74329
+      },
+      "Moors, heathland and sclerophyllous vegetation": {
+        "val_positives": 0,
+        "threshold": 0.5,
+        "baseline_precision": 0.0,
+        "baseline_recall": 0.0,
+        "baseline_f1": 0.0,
+        "tuned_precision": 0.0,
+        "tuned_recall": 0.0,
+        "tuned_f1": 0.0
+      },
+      "Natural grassland and sparsely vegetated areas": {
+        "val_positives": 10,
+        "threshold": 0.5,
+        "baseline_precision": 0.0,
+        "baseline_recall": 0.0,
+        "baseline_f1": 0.0,
+        "tuned_precision": 0.0,
+        "tuned_recall": 0.0,
+        "tuned_f1": 0.0
+      },
+      "Pastures": {
+        "val_positives": 896,
+        "threshold": 0.51,
+        "baseline_precision": 0.68352,
+        "baseline_recall": 0.6942,
+        "baseline_f1": 0.68882,
+        "tuned_precision": 0.68543,
+        "tuned_recall": 0.69308,
+        "tuned_f1": 0.68923
+      },
+      "Permanent crops": {
+        "val_positives": 17,
+        "threshold": 0.5,
+        "baseline_precision": 0.0,
+        "baseline_recall": 0.0,
+        "baseline_f1": 0.0,
+        "tuned_precision": 0.0,
+        "tuned_recall": 0.0,
+        "tuned_f1": 0.0
+      },
+      "Transitional woodland, shrub": {
+        "val_positives": 585,
+        "threshold": 0.5,
+        "baseline_precision": 0.44505,
+        "baseline_recall": 0.42222,
+        "baseline_f1": 0.43333,
+        "tuned_precision": 0.44505,
+        "tuned_recall": 0.42222,
+        "tuned_f1": 0.43333
+      },
+      "Urban fabric": {
+        "val_positives": 385,
+        "threshold": 0.56,
+        "baseline_precision": 0.6808,
+        "baseline_recall": 0.70909,
+        "baseline_f1": 0.69466,
+        "tuned_precision": 0.70789,
+        "tuned_recall": 0.6987,
+        "tuned_f1": 0.70327
+      }
+    },
+    "split": "validation",
+    "num_samples": 2418,
+    "test_verification_only": {
+      "num_samples": 2151,
+      "baseline_0_5": {
+        "label_accuracy": 0.8643038805480351,
+        "exact_match_accuracy": 0.12598791259879125,
+        "micro_f1": 0.7095527979395926,
+        "macro_f1": 0.5114564091560011,
+        "micro_precision": 0.7311218335343788,
+        "micro_recall": 0.6892199226745508,
+        "macro_precision": 0.6029569703277669,
+        "macro_recall": 0.4924782630080821,
+        "map": 0.5995335329338509
+      },
+      "tuned": {
+        "label_accuracy": 0.8647140864714087,
+        "exact_match_accuracy": 0.12691771269177127,
+        "micro_f1": 0.7081588106896348,
+        "macro_f1": 0.5116438835380129,
+        "micro_precision": 0.7358097339708226,
+        "micro_recall": 0.6825108028201046,
+        "macro_precision": 0.6091222911732231,
+        "macro_recall": 0.4881987901613349,
+        "map": 0.5995335329338509
+      }
+    }
+  }
 }

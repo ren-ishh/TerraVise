@@ -6,6 +6,9 @@ from datetime import datetime, timezone
 from typing import Any, Mapping, Sequence
 
 
+from agent.tools.model_cache import get_active_blip_vqa_model_id
+
+
 def _normalise_inputs(
     inputs: Sequence[Mapping[str, Any]] | None,
     image_count: int,
@@ -43,6 +46,8 @@ def make_trace(task: str, model_used: str | None, image_count: int, router_score
         "explicit-specialist": "Explicit specialist intent matched. Not answer correctness."
     }
     warning_list = list(warnings) if warnings else []
+    if model_used is None and task == "vqa" and status != "blocked":
+        model_used = get_active_blip_vqa_model_id()
     rounded_latency = round(float(latency_ms), 2) if latency_ms is not None else None
     normalised_inputs = _normalise_inputs(inputs, image_count)
     if used_images is None:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from functools import lru_cache
+import json
 import math
 from io import BytesIO
 from pathlib import Path
@@ -26,6 +27,9 @@ except ImportError:  # pragma: no cover - allows server startup before AI deps i
 _MAX_ANALYSIS_DIM = 1024
 DEFAULT_CLIP_MODEL_ID = "openai/clip-vit-base-patch32"
 DEFAULT_FUSION_CHECKPOINT = Path(__file__).resolve().parents[2] / "models" / "optical_sar_fusion.pt"
+DEFAULT_FUSION_METRICS_PATH = (
+    Path(__file__).resolve().parents[2] / "evaluation" / "optical_sar_training_metrics.json"
+)
 
 BIGEARTHNET_19_CLASSES: tuple[str, ...] = (
     "Agro-forestry areas",
@@ -101,6 +105,67 @@ _CLIP_VISION_CONFIG_KEYS = frozenset(
 )
 
 
+# Standard transformers 4.x PretrainedConfig boilerplate keys that appear in
+# CLIPVisionConfig.to_dict() output; validated as harmless metadata and stripped
+# before constructing CLIPVisionConfig. Keys like auto_map remain rejected.
+_IGNORED_CLIP_VISION_CONFIG_KEYS = frozenset(
+    {
+        "add_cross_attention",
+        "bad_words_ids",
+        "begin_suppress_tokens",
+        "bos_token_id",
+        "chunk_size_feed_forward",
+        "cross_attention_hidden_size",
+        "decoder_start_token_id",
+        "diversity_penalty",
+        "do_sample",
+        "dropout",
+        "early_stopping",
+        "encoder_no_repeat_ngram_size",
+        "eos_token_id",
+        "exponential_decay_length_penalty",
+        "finetuning_task",
+        "forced_bos_token_id",
+        "forced_eos_token_id",
+        "id2label",
+        "is_decoder",
+        "is_encoder_decoder",
+        "label2id",
+        "length_penalty",
+        "max_length",
+        "min_length",
+        "no_repeat_ngram_size",
+        "num_beam_groups",
+        "num_beams",
+        "num_return_sequences",
+        "output_attentions",
+        "output_hidden_states",
+        "output_scores",
+        "pad_token_id",
+        "prefix",
+        "problem_type",
+        "pruned_heads",
+        "remove_invalid_values",
+        "repetition_penalty",
+        "return_dict",
+        "return_dict_in_generate",
+        "sep_token_id",
+        "suppress_tokens",
+        "task_specific_params",
+        "temperature",
+        "tf_legacy_loss",
+        "tie_encoder_decoder",
+        "tie_word_embeddings",
+        "tokenizer_class",
+        "top_k",
+        "top_p",
+        "torchscript",
+        "typical_p",
+        "use_bfloat16",
+    }
+)
+
+
 def _checkpoint_number(value: Any, name: str) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError(f"Fusion checkpoint {name} must be a number.")
@@ -143,12 +208,12 @@ def _validate_clip_vision_config(value: Any) -> dict[str, Any] | None:
         return None
     if not isinstance(value, dict):
         raise ValueError("Fusion checkpoint clip_vision_config must be a mapping or null.")
-    unknown = set(value) - _CLIP_VISION_CONFIG_KEYS
+    unknown = set(value) - _CLIP_VISION_CONFIG_KEYS - _IGNORED_CLIP_VISION_CONFIG_KEYS
     if unknown:
         raise ValueError(
             f"Fusion checkpoint clip_vision_config has unsupported keys: {sorted(unknown)}."
         )
-    config = dict(value)
+    config = {k: v for k, v in value.items() if k not in _IGNORED_CLIP_VISION_CONFIG_KEYS}
     name_or_path = config.pop("_name_or_path", None)
     if name_or_path not in (None, "") and name_or_path not in ALLOWED_CLIP_MODEL_IDS:
         raise ValueError("Fusion checkpoint clip_vision_config names a disallowed model.")
@@ -562,18 +627,72 @@ def _load_fusion_bundle(
     return model, class_names, threshold, device
 
 
+def load_per_class_thresholds(
+    class_names: Sequence[str],
+    *,
+    default_threshold: float = 0.5,
+    metrics_path: str | Path | None = None,
+) -> tuple[dict[str, float], bool]:
+    """Load validated per-class thresholds from training metrics JSON.
+
+    Falls back cleanly to ``default_threshold`` for every class if the metrics
+    file is absent, unreadable, malformed, or lacks valid threshold entries.
+    """
+    fallback = float(default_threshold)
+    defaults = {str(name): fallback for name in class_names}
+    path = Path(metrics_path) if metrics_path is not None else DEFAULT_FUSION_METRICS_PATH
+    if not path.is_file():
+        return defaults, False
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return defaults, False
+    if not isinstance(payload, dict):
+        return defaults, False
+    raw_thresholds = payload.get("per_class_thresholds")
+    if not isinstance(raw_thresholds, dict) or not raw_thresholds:
+        return defaults, False
+
+    resolved = dict(defaults)
+    loaded_any = False
+    for name in class_names:
+        key = str(name)
+        if key not in raw_thresholds:
+            continue
+        value = raw_thresholds[key]
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            continue
+        number = float(value)
+        if math.isfinite(number) and 0.0 <= number <= 1.0:
+            resolved[key] = number
+            loaded_any = True
+    return resolved, loaded_any
+
+
 def _render_probability_chart(
     class_names: Sequence[str],
     probabilities: Sequence[float],
-    threshold: float,
+    threshold: float | Sequence[float] | dict[str, float],
 ) -> Image.Image:
     """Render a horizontal bar chart of predicted BigEarthNet land-cover probabilities."""
     from matplotlib.backends.backend_agg import FigureCanvasAgg
     from matplotlib.figure import Figure
 
     items = list(zip(class_names, probabilities))[:8]
+    if isinstance(threshold, dict):
+        item_thresholds = [float(threshold.get(name, 0.5)) for name, _ in items]
+    elif isinstance(threshold, Sequence) and not isinstance(threshold, (str, bytes)):
+        item_thresholds = [float(t) for t in threshold[: len(items)]]
+    else:
+        item_thresholds = [float(threshold)] * len(items)
+
     labels = [name[:42] + ("..." if len(name) > 42 else "") for name, _ in reversed(items)]
     values = [float(prob) for _, prob in reversed(items)]
+    bar_thresholds = list(reversed(item_thresholds))
+    uniform_threshold = (
+        len(set(round(t, 6) for t in bar_thresholds)) <= 1
+        and len(bar_thresholds) > 0
+    )
 
     fig = Figure(figsize=(8.2, max(3.2, 0.45 * len(labels) + 1.2)), dpi=150)
     canvas = FigureCanvasAgg(fig)
@@ -581,9 +700,21 @@ def _render_probability_chart(
     fig.patch.set_facecolor("#0f172a")
     ax.set_facecolor("#1e293b")
 
-    colors = ["#22c55e" if v >= threshold else "#38bdf8" for v in values]
+    colors = ["#22c55e" if v >= t else "#38bdf8" for v, t in zip(values, bar_thresholds)]
     bars = ax.barh(labels, values, color=colors, height=0.62, edgecolor="none")
-    ax.axvline(threshold, color="#f59e0b", linestyle="--", linewidth=1.2, label=f"Threshold ({threshold:.2f})")
+    if uniform_threshold:
+        shared_t = bar_thresholds[0]
+        ax.axvline(shared_t, color="#f59e0b", linestyle="--", linewidth=1.2, label=f"Threshold ({shared_t:.2f})")
+    else:
+        for idx, (bar, t_val) in enumerate(zip(bars, bar_thresholds)):
+            y_center = bar.get_y() + bar.get_height() / 2.0
+            ax.plot(
+                [t_val, t_val],
+                [y_center - bar.get_height() * 0.45, y_center + bar.get_height() * 0.45],
+                color="#f59e0b",
+                linewidth=2.0,
+                label="Per-class threshold" if idx == 0 else None,
+            )
     ax.set_xlim(0.0, 1.08)
     ax.set_xlabel("Predicted Probability (Sigmoid)", color="#e2e8f0", fontsize=9)
     ax.set_title("Optical–SAR Fusion: Top BigEarthNet Land-Cover Probabilities", color="#f8fafc", fontsize=10.5, pad=10)
@@ -656,6 +787,7 @@ def run_optical_sar_fusion(
     *,
     checkpoint_path: str | Path | None = None,
     top_k: int = 5,
+    metrics_path: str | Path | None = None,
     _model_bundle: tuple[Any, list[str], float, str] | None = None,
 ) -> dict[str, Any]:
     """Run BigEarthNet optical–SAR land-cover classification or report missing checkpoint honestly."""
@@ -708,7 +840,20 @@ def run_optical_sar_fusion(
     sorted_names = [class_names[int(i)] for i in order]
     sorted_probs = [float(np.clip(probs[int(i)], 0.0, 1.0)) for i in order]
 
-    positive = [(name, prob) for name, prob in zip(sorted_names, sorted_probs) if prob >= threshold]
+    threshold_map, thresholds_loaded = load_per_class_thresholds(
+        class_names,
+        default_threshold=threshold,
+        metrics_path=metrics_path,
+    )
+    resolved_metrics_path = Path(metrics_path) if metrics_path is not None else DEFAULT_FUSION_METRICS_PATH
+    sorted_thresholds = [threshold_map[name] for name in sorted_names]
+    varying_thresholds = len({round(t, 6) for t in sorted_thresholds}) > 1
+
+    positive = [
+        (name, prob)
+        for name, prob, class_threshold in zip(sorted_names, sorted_probs, sorted_thresholds)
+        if prob >= class_threshold
+    ]
     if positive:
         summary_items = positive[:top_k]
         answer = "Predicted BigEarthNet land-cover classes: " + ", ".join(
@@ -716,13 +861,18 @@ def run_optical_sar_fusion(
         ) + "."
     else:
         summary_items = list(zip(sorted_names[: min(3, len(sorted_names))], sorted_probs[: min(3, len(sorted_probs))]))
+        threshold_desc = (
+            "its tuned per-class probability threshold"
+            if varying_thresholds
+            else f"the {threshold:.2f} probability threshold"
+        )
         answer = (
-            f"No class exceeded the {threshold:.2f} probability threshold; highest-scoring classes: "
+            f"No class exceeded {threshold_desc}; highest-scoring classes: "
             + ", ".join(f"{name} ({prob:.1%})" for name, prob in summary_items)
             + "."
         )
 
-    evidence_image = _render_probability_chart(sorted_names, sorted_probs, threshold=threshold)
+    evidence_image = _render_probability_chart(sorted_names, sorted_probs, threshold=sorted_thresholds)
     confidence = float(sorted_probs[0]) if sorted_probs else 0.0
     confidence_definition = (
         "Top predicted BigEarthNet class probability (sigmoid output in [0, 1]) from the dual-encoder "
@@ -737,10 +887,12 @@ def run_optical_sar_fusion(
         "status": "completed",
         "model_used": "BigEarthNet optical-SAR fusion checkpoint",
         "predictions": [
-            {"label": name, "probability": prob}
-            for name, prob in zip(sorted_names, sorted_probs)
+            {"label": name, "probability": prob, "threshold": class_threshold}
+            for name, prob, class_threshold in zip(sorted_names, sorted_probs, sorted_thresholds)
         ],
         "threshold": threshold,
+        "per_class_thresholds": threshold_map,
+        "thresholds_source": str(resolved_metrics_path.name) if thresholds_loaded else "default",
     }
 
 
