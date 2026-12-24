@@ -34,6 +34,8 @@ def build(dest, model, dataset):
         "script.js",
         "storage.js",
         "focus.js",
+        "inspect.js",
+        "findings.js",
         "style.css",
         "dialogue.js",
         "chat.json",
@@ -44,7 +46,7 @@ def build(dest, model, dataset):
     (dest / "index.html").write_text(
         html.replace("<body>", '<body data-runtime="device">')
     )
-    for name in ("device.js", "pixels.js", "inference.js", "assistant.js"):
+    for name in ("device.js", "alignment.js", "pixels.js", "inference.js", "assistant.js"):
         include(ROOT / "preview" / name, name)
     for name in (
         "icons.svg",

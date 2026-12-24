@@ -23,7 +23,9 @@ for (const scene of scenes) {
     );
   for (const url of scene.urls) assert.ok(existsSync(asset(url)), url);
 }
-assert.equal(requestTask("How many cars are there?"), null);
+assert.equal(requestTask("How many cars are there?"), "manual_count");
+assert.equal(requestTask("How many cars are near a river?"), null);
+assert.equal(requestTask("Align these images"),"aligned");
 assert.equal(requestTask("What is this?"), "scene");
 assert.equal(requestTask("Is this a residential area?"), "scene");
 assert.equal(requestTask("Is there a forest near this river?"), null);

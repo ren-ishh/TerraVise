@@ -135,6 +135,11 @@ def route_query(query: str) -> Route:
         re.IGNORECASE,
     ):
         return Route("scene", 1.0, {"scene": 1.0}, "explicit-specialist")
+    if re.fullmatch(
+        r"(?:please )?(?:align (?:and compare |& compare )?(?:the |these |both )?(?:images|scenes|photos)|align (?:and|&) compare|aligned (?:pixel )?difference[s]?|correct (?:small )?shifts?)[.!?]*",
+        query.strip(), re.IGNORECASE,
+    ):
+        return Route("aligned", 1.0, {"aligned": 1.0}, "measurement-keyword")
     # Explicit measurement requests should not trigger a model download.
     if re.search(
         r"\b(?:green cover|green excess|excess green|green pixels|greenness)\b",

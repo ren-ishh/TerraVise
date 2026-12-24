@@ -1,3 +1,5 @@
+import { intent, reportSource, explain, manualAnswer } from "./findings.js";
+import { inspect } from "./inspect.js";
 import { quickReply, history as chatHistory, localChat } from "./dialogue.js";
 import { chooseArea, mark, cellRegion } from "./focus.js";
 import { scenes, modes, pages, measurements } from "./catalog.js";
@@ -505,6 +507,7 @@ function attachmentRow(editable = true, items = attachments, turnId = null) {
 function quickTools(){
   if (loading || busy || !attachments.length || attachments.some(a => a.modality !== "Optical")) return "";
   if (attachments.length === 2) return `<div class="quick" aria-label="Compare images">
+    ${btn("quick:aligned","scan-line","Align & compare")}
     ${btn("quick:difference", "columns-2", "Pixel difference")}
     ${btn("quick:green_change", "leaf", "Green cover change")}</div>`;
   const a=attachments[0]
@@ -514,12 +517,13 @@ function quickTools(){
     ${disabled("scene")?"":btn("quick:scene","layers-2","Scene matches")}
     ${btn("quick:green","leaf","Green cover")}
     ${btn("quick:statistics","chart-no-axes-column","Statistics")}
+    ${btn("quick:manual_count","map-pin","Count by hand")}
     </div>`
 }
 function isChat() {
   if (mode !== "auto") return mode === "chat";
   if (!attachments.length) return true;
-  if (turns.length && /^(?:please )?(?:tell me more|explain (?:this|that|it|the result|the answer)(?: in (?:more detail|simple terms|simple words))?|what does (?:this|that|it) mean|why|summari[sz]e (?:that|the report))[.!?]*$/i.test(question.trim())) return true;
+  if (intent(question) && (reportSource(turns,attachments) || turns.at(-1)?.data.trace.task_detected==="chat")) return true;
   return !!quickReply(question,turns.at(-1)?.data.answer) &&
     !/this (image|scene|photo)|what is visible|what can you see/i.test(question);
 }
@@ -539,7 +543,7 @@ function composer() {
  ${busy ? btn("cancel", "x", "Stop") : btn("submit", "arrow-up", "", "Run analysis", "submit")}</div></div>
  ${busy ? `<p id="progress" class="notice" role="status">${isChat() ? "Writing a reply…" : "Analyzing imagery…" + (device ? "" : " First model load can take a few minutes.")}</p>` : ""}
  ${!busy && !error && isChat() && !attachments.length && device && !turns.length ? '<p class="local-note">Chat runs on this device. Open-ended replies use a one-time 397 MB model download.</p>' : ""}
- ${error ? `<p class="notice warn" role="alert">${esc(error)}</p>` : disabled(mode) ? `<p class="notice">${disabled(mode)}. <a href="#guide">View setup</a></p>` : count ? `<p class="notice">${count === 2 ? (["composite", "optical_sar"].includes(mode) ? "One optical and one SAR image" : "Two aligned images · Before, then after") : "One image"} · ${desc}${fixed ? " · Text sets the report title" : ""}</p>` : ""}`;
+ ${error ? `<p class="notice warn" role="alert">${esc(error)}</p>` : disabled(mode) ? `<p class="notice">${disabled(mode)}. <a href="#guide">View setup</a></p>` : count ? `<p class="notice">${count === 2 ? (["composite", "optical_sar"].includes(mode) ? "One optical and one SAR image" : mode==="aligned"?"Two equal-sized optical images":"Two aligned images · Before, then after") : "One image"} · ${desc}${fixed ? " · Text sets the report title" : ""}</p>` : ""}`;
 }
 function library() {
   return `<p>Load a scene into Analysis or open a pair in Compare.</p>
@@ -561,9 +565,10 @@ function library() {
 function compare() {
   const [a, b] = attachments;
   const mixed = b && a.modality !== b.modality;
-  return `<p>Slide across two views of the same area. The viewer stretches both to the first image’s frame. Align your scenes before measuring change.</p>
+  return `<p>Slide between the original views. For small shifts, Align &amp; compare measures differences only where the images overlap. Use matching scales and orientations.</p>
  <div class="glass panel">${attachmentRow()}
  <div class="actions">${b ? btn("swap", "arrow-left-right", "Swap images") : btn("add", "paperclip", "Add images")}
+ ${b && !mixed && a.modality==="Optical"?btn("quick:aligned","scan-line","Align & compare"):""}
  ${mixed ? btn("use:composite", "radar", "Radar composite") : b ? btn("use:difference", "layers-2", "Map differences") : ""}
  ${a ? btn("back", "arrow-right", "Analyze") : ""}</div>
  ${loading ? "Preparing previews…" : ""}
@@ -638,12 +643,14 @@ function chatText(value) {
 }
 function chatTurn(r,saveBtn) {
   const local=r.data.trace.model_used?.includes("Qwen3");
+  const source=r.data.trace.source_report_id;
+  const link=source && turns.some(t=>t.id===source) ? btn("source:"+source,"arrow-up","View source report") : "";
   return `<section class="chat-turn result conversation" data-turn-id="${r.id}">
     <div class="request"><p>${esc(r.question)}</p></div>
     <article><div class="row"><strong>${icon("orbit")} TerraVise</strong>${saveBtn}</div>
       <p class="answer">${chatText(r.data.answer)}</p>
-      <em>${local ? "Qwen3 · Check important facts" : "TerraVise guide"} · ${date(r.timestamp ?? r.id)}</em>
-      <div class="actions">${btn("copy:"+r.id,"copy","Copy answer")}${btn("export:"+r.id,"download","Download report")}${btn("edit:"+r.id,"square-pen","Reuse question")}</div>
+      <em>${local ? "Qwen3 · Check important facts" : source ? "Report details" : "TerraVise guide"} · ${date(r.timestamp ?? r.id)}</em>
+      <div class="actions">${link}${btn("copy:"+r.id,"copy","Copy answer")}${btn("export:"+r.id,"download","Download report")}${btn("edit:"+r.id,"square-pen","Reuse question")}</div>
     </article></section>`;
 }
 function report(r) {
@@ -681,6 +688,11 @@ function report(r) {
      : ""
  }
  ${src ? `<button type="button" class="evidence" data-act="evidence:${r.id}" aria-label="Inspect evidence"><img alt="Analysis evidence" src="${src}">${icon("maximize-2")}</button>` : ""}
+ ${src && task!=="optical_sar"?`<div class="review-tools">
+ ${btn("evidence:"+r.id,"scan-eye","Inspect & count")}
+ ${btn("explain:"+r.id,"book-open","Explain result")}
+ ${r.data.review?`<em>Manual count · ${r.data.review.count}</em>`:""}
+ </div>`:""}
  <p>${confidence != null && src ? `<strong>Model score · ${confidence.toFixed(3)}</strong> &nbsp;` : ""}${esc(definition)}</p>
  ${trace.warnings.map((w) => `<p class="warn">${esc(w)}</p>`).join("")}
  <details ${profile.trace ? "open" : ""}><summary>Execution trace · ${(trace.latency_ms / 1000).toFixed(2)} s</summary>
@@ -838,16 +850,19 @@ function modeList() {
    .join("")}</div>`;
 }
 function guide() {
+  const reviewGuide=`<section class="glass panel"><h2>Check the evidence</h2>
+    <p>Choose Explain result for a summary based on the report’s measurements. It needs no chat download. Choose Inspect &amp; count under a result. Switch between inputs and the result at the same zoom, or drag the slider to fade the overlay. Select Count and tap each feature once. Done adds your manual count and marker positions to the report. The PNG button exports a marked copy of the result. Markers refer to the displayed evidence grid.</p>
+    <p>For equal-sized optical pairs, Align &amp; compare checks small horizontal and vertical shifts. It measures the common area and excludes non-overlapping borders. It can’t correct rotation, scale changes or differences in perspective. Check roads or other stable features in both layers before interpreting the orange mask.</p></section>`;
   if (device) return `<p>Add one or two PNG or JPEG images up to 25 MiB and 25 megapixels each. Images stay on this device. History saves previews and results in this browser unless disabled in Settings.</p>
   <section class="glass panel"><h2>Choose a tool</h2><p>Auto detect recognizes requests like “Classify this scene” and “Measure brightness”. With no attachment, ask any text question. Open-ended chat loads Qwen3 on your device. It can use the last four turns of text. Open-ended image questions and GeoTIFFs require the server edition.</p>${modeList()}</section>
   <section class="glass panel"><h2>Interpreting scene matches</h2><p>The ten labels come from <a href="assets/eurosat-license.txt">EuroSAT</a> by Helber and colleagues, using Copernicus Sentinel-2 imagery. Try a Sentinel-2 sample in the library. The small network classified 5,153 of 5,400 held-out tiles correctly. Results on other imagery may differ substantially.</p><p>Use square RGB tiles about 640 m across. The model always compares ten classes, so unrelated photos can receive high scores. MODIS samples illustrate color measurements at much larger scales.</p>
-  <p>Use Focus area to crop before measuring. Green cover change shows newly green pixels in mint and losses in pink. Align images before comparing them. Visible green measures color only, and differences in lighting or season can appear as changes.</p></section>`;
+  <p>Use Focus area to crop before measuring. Green cover change shows newly green pixels in mint and losses in pink. Align images before comparing them. Visible green measures color only, and differences in lighting or season can appear as changes.</p></section>${reviewGuide}`;
   return `<p>Drop, paste or attach up to two PNG, JPEG or GeoTIFF files. Each can be up to 25 MiB and 25 megapixels. Files go to the analysis server for preview and processing.</p>
  <div class="panel glass"><h2>Choose a tool</h2><p>Auto detect uses your question. Select a tool for a specific measurement or model. For fixed measurements and captions the question is an optional report label.</p>${modeList()}</div>
  <section class="glass panel"><h2>Focus and scene matching</h2><p>Select an optical image, then choose Focus area to inspect a smaller part of the original. The outline applies to follow-up questions. Scene matches ranks 45 aerial categories with a fine-tuned CLIP model. RemoteCLIP supports comparisons between dates. The models download on first use. Scores compare labels and cannot establish the presence or count of objects. For aligned pairs, try “Has forest cover changed?” after the model is cached.</p><h2>Reading the evidence</h2>
  <p>Visible green is a color threshold, not NDVI. Pixel differences include changes in lighting. Compare aligned images at the same scale. Model scores have different meanings across tools. Verify all predictions against the original imagery.</p>
  <h2>Model setup</h2><p>On the server, install requirements-ai.txt for vision models and requirements-chat.txt for open-ended chat. With no attachments, Auto detect accepts regular conversation. Select Chat to discuss a previous result using text only. First use downloads public models. Fusion also requires models/optical_sar_fusion.pt. Image statistics, green cover and pixel difference work with the base installation.</p>
- <a href="/docs">API documentation ${icon("arrow-up-right")}</a></section>`;
+ <a href="/docs">API documentation ${icon("arrow-up-right")}</a></section>${reviewGuide}`;
 }
 
 async function post(path, body, signal) {
@@ -958,21 +973,21 @@ async function storeReport(r) {
     return false;
   }
 }
-async function run() {
-  const count = modes[mode][3];
-  const chat = isChat();
-  error = chat && !question.trim()
+async function run(source=null) {
+  const count = source?0:modes[mode][3];
+  const chat = !!source||isChat();
+  error = chat && !source && !question.trim()
     ? "Write a message to start a conversation."
     : !chat && !attachments.length
     ? "Attach an image or select a sample below."
     : count && attachments.length !== count
       ? `This tool requires ${count === 2 ? "two images" : "one image"}.`
-      : !question.trim() && ["auto", "vqa", "grounding"].includes(mode)
+      : !chat && !question.trim() && ["auto", "vqa", "grounding"].includes(mode)
         ? "Enter a question or select a measurement."
-        : disabled(mode);
+        : chat ? "" : disabled(mode);
   if (
-    !error &&
-    ["scene","vqa", "grounding", "green", "green_change", "captioning", "change_detection"].includes(
+    !error && !chat &&
+    ["scene","vqa", "grounding", "green", "green_change", "aligned", "captioning", "change_detection"].includes(
       mode,
     ) &&
     attachments.some((a) => a.modality === "SAR")
@@ -980,7 +995,7 @@ async function run() {
     error =
       "This tool uses optical images. Choose image statistics or a radar composite for SAR.";
   if (
-    !error &&
+    !error && !chat &&
     ["composite", "optical_sar"].includes(mode) &&
     attachments[0].modality === attachments[1].modality
   )
@@ -989,7 +1004,8 @@ async function run() {
     draw();
     return;
   }
-  const query = question.trim() || modes[mode][2];
+  const query = source?"Explain this result":question.trim() || modes[mode][2];
+  const explanation=chat && explain(source||reportSource(turns,attachments),query);
   const body = new FormData();
   body.append("task", chat ? "chat" : mode);
   body.append("query", query);
@@ -1011,9 +1027,9 @@ async function run() {
         if (stream) node.scrollTop=node.scrollHeight;
       }
     };
-    const data = chat && device
+    const data = explanation || (chat && device
       ? await localChat(query,turns,request.signal,update)
-      : await post("ask", body, request.signal);
+      : await post("ask", body, request.signal));
     if (!data.evidence_image && data.trace.task_detected === "optical_sar")
       throw Error(data.answer);
     const now = Date.now();
@@ -1033,8 +1049,10 @@ async function run() {
     current = turn;
     turns.push(turn);
     scrollTurnId = turn.id;
-    question = "";
-    if (mode !== "chat") mode = "auto";
+    if (!source) {
+      question="";
+      if (mode !== "chat") mode = "auto";
+    }
     if (profile.history) await storeReport(turn);
     if (!chat) notify(modes[data.trace.task_detected][0] + " complete", turn.id);
   } catch (e) {
@@ -1108,6 +1126,7 @@ async function action(code) {
       "cell",
       "sample",
       "submit",
+      "explain",
       "add",
       "open",
       "remove",
@@ -1174,6 +1193,7 @@ async function action(code) {
     case "unfocus":
       attachments[0].region=null;draw();break;
     case "quick":
+      if(view!=="analysis") go("analysis");
       mode=arg; question=modes[arg][2]; error="";
       await run()
 
@@ -1230,7 +1250,7 @@ async function action(code) {
     case "remove":
       attachments.splice(id, 1);
       if (scenes.some(scene=>question===modes[scene.task][2]+" · "+scene.title)) question = "";
-      if (!attachments.length) mode = "auto";
+      if (!attachments.length || modes[mode][3] > attachments.length) mode = "auto";
       error = "";
       draw();
       break;
@@ -1238,6 +1258,12 @@ async function action(code) {
       attachments.reverse();
       comparePosition = 50;
       draw();
+      break;
+    case "explain":
+      if (item) await run(item);
+      break;
+    case "source":
+      content.querySelector(`[data-turn-id="${id}"]`)?.scrollIntoView({block:"start",behavior:reducedMotion()?"instant":"smooth"});
       break;
     case "submit":
       await run();
@@ -1248,6 +1274,23 @@ async function action(code) {
     case "zoom":
     case "evidence": {
       const turn = turns.find((r) => r.id === id) || current;
+      if (key==="evidence" && turn?.data.evidence_image && turn.data.trace.task_detected!=="optical_sar") {
+        await inspect({turn,dialog,modal,download,icon,save:async review=>{
+          if(!turns.includes(turn))return;
+          if (!review && !turn.data.review)return;
+          if(turn.data.trace.task_detected==="manual_count")turn.data.answer=manualAnswer(review?.count);
+          if(review) turn.data.review=review;
+          else delete turn.data.review;
+          const persistReview=turn.saved||records.some(entry=>entry.id===turn.id);
+          const stored=persistReview && await storeReport(turn);
+          draw();
+          const trigger=content.querySelector(`[data-act="evidence:${turn.id}"]`);
+          trigger?.focus({preventScroll:true});
+          if(!persistReview) toast("Updated for this session. Save the report to keep your review.");
+          else if(stored)toast("Review updated");
+        }});
+        break;
+      }
       const a =
         key === "zoom"
           ? sub !== undefined
@@ -1464,7 +1507,7 @@ document.addEventListener("input", (e) => {
     question = el.value;
     resize(el);
   }
-  if (el.type === "range") {
+  if (el.matches(".split input[type=range]")) {
     comparePosition = el.value;
     $(".split").style.setProperty("--pos", el.value + "%");
   }

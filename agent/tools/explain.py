@@ -22,7 +22,7 @@ def short_answer(question: Question, raw: str):
     if question.answer_type == "count":
         return (
             f"The model’s estimate for {subject} is {value}. It estimates the count from the entire view without marking individual objects. "
-            "For a count you can check, divide the image into non-overlapping sections and inspect each boundary for duplicates."
+            "Use Inspect & count to mark individual objects and compare your total with the estimate. Check boundaries for duplicates."
         )
     if question.answer_type == "rural_urban":
         cue = (

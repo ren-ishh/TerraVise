@@ -8,7 +8,7 @@ import re
 from typing import Any, Sequence
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageOps
 
 TIFF_SUFFIXES = {".tif", ".tiff"}
 TIFF_MAGIC = (b"II*\x00", b"MM\x00*", b"II+\x00", b"MM\x00+")
@@ -221,6 +221,9 @@ def _read_geotiff_dataset(
 def _pil_to_rgb(image: Image.Image, *, is_sar: bool = False) -> Image.Image:
     """Convert a standard PIL image (including 16-bit/float/grayscale SAR) to 3-channel RGB."""
     check_image_dimensions(image.width, image.height, len(image.getbands()) or 1)
+    # Match the display orientation used in the browser and by Focus area.
+    if image.getexif().get(274, 1) != 1:
+        image = ImageOps.exif_transpose(image)
     if image.mode in {"I", "I;16", "I;16B", "I;16L", "F"} or (is_sar and image.mode == "L"):
         arr = np.asarray(image)
         if arr.ndim == 2:

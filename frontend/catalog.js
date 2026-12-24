@@ -8,6 +8,7 @@ export const modes = {
     "Rank aerial scene types and inspect local matches",
     1,
   ],
+  manual_count: ["Count by hand","map-pin","Mark features and record a manual count",1],
   statistics: [
     "Image statistics",
     "chart-no-axes-column",
@@ -21,6 +22,7 @@ export const modes = {
     "Map gains and losses in visible green",
     2,
   ],
+  aligned: ["Align & compare", "scan-line", "Correct small shifts between two optical images", 2],
   difference: [
     "Pixel difference",
     "columns-2",
@@ -60,9 +62,11 @@ export const modes = {
   ],
 };
 export const measurements = [
+  "manual_count",
   "statistics",
   "green",
   "green_change",
+  "aligned",
   "difference",
   "composite",
 ];
