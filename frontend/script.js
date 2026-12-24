@@ -227,9 +227,9 @@ function positionNavIndicator({ animate = false } = {}) {
   );
 
   const restShadow =
-    "inset 0 1px 0.5px rgba(255, 255, 255, 0.42), inset 1px 0 0 rgba(255, 255, 255, 0.2), inset 0 -1px 0 rgba(255, 255, 255, 0.08), inset -1px 0 0 rgba(255, 255, 255, 0.07), inset 0 0 16px rgba(255, 255, 255, 0.05), 0 8px 22px -6px rgba(0, 0, 0, 0.6)";
+    "inset 0 1px 1px rgba(188, 222, 255, 0.14), inset 1px 0 1px rgba(165, 208, 255, 0.07), inset -1px 0 1px rgba(145, 195, 248, 0.05), inset 0 -1px 1.5px rgba(135, 190, 245, 0.08), inset 0 6px 14px -8px rgba(190, 225, 255, 0.12), inset 0 -8px 16px -8px rgba(0, 0, 0, 0.54), inset 0 0 20px rgba(120, 182, 240, 0.05), 0 10px 26px -6px rgba(0, 0, 0, 0.68), 0 2px 8px -2px rgba(0, 0, 0, 0.42)";
   const pulseShadow =
-    "inset 0 1.5px 1px rgba(255, 255, 255, 0.68), inset 1px 0 0 rgba(255, 255, 255, 0.34), inset 0 -1px 0 rgba(255, 255, 255, 0.14), inset -1px 0 0 rgba(255, 255, 255, 0.12), inset 0 0 22px rgba(255, 255, 255, 0.11), 0 10px 24px -6px rgba(0, 0, 0, 0.64)";
+    "inset 0 1px 1.5px rgba(202, 232, 255, 0.24), inset 1px 0 1.5px rgba(175, 215, 255, 0.14), inset -1px 0 1.5px rgba(155, 202, 250, 0.1), inset 0 -1px 2px rgba(145, 200, 252, 0.16), inset 0 8px 18px -6px rgba(200, 232, 255, 0.18), inset 0 -8px 18px -8px rgba(0, 0, 0, 0.5), inset 0 0 24px rgba(132, 192, 248, 0.11), 0 12px 28px -6px rgba(0, 0, 0, 0.72), 0 3px 10px -2px rgba(0, 0, 0, 0.46)";
 
   const blobAnim = capsule.animate(
     [
@@ -281,8 +281,8 @@ function positionNavIndicator({ animate = false } = {}) {
       gooLayer.animate(
         [
           { opacity: 0, offset: 0 },
-          { opacity: 0.26, offset: 0.14 },
-          { opacity: 0.2, offset: 0.64 },
+          { opacity: 0.32, offset: 0.14 },
+          { opacity: 0.24, offset: 0.64 },
           { opacity: 0, offset: 1 },
         ],
         { duration, fill: "none", easing: "ease-out" },
@@ -528,6 +528,11 @@ function isChat() {
   return !!quickReply(question,turns.at(-1)?.data.answer) &&
     !/this (image|scene|photo)|what is visible|what can you see/i.test(question);
 }
+const hasComposerInput = () => Boolean(question.trim() || attachments.length);
+function syncSubmitState() {
+  const submit = $(".tools .submit");
+  if (submit) submit.classList.toggle("ready", hasComposerInput());
+}
 function composer() {
   const [name, glyph, desc, count] = modes[mode];
   const fixed =
@@ -541,7 +546,7 @@ function composer() {
  <div class="tools">
  ${attachments.length < 2 ? btn("add", "paperclip", attachments.length ? "Add another" : "Add image", device ? "Attach PNG or JPEG" : "Attach PNG, JPEG or GeoTIFF", "attach") : ""}
  <button class="mode" data-act="mode">${icon(glyph)}${name}${icon("chevron-down")}</button>
- ${busy ? btn("cancel", "x", "Stop") : btn("submit", "arrow-up", "", "Run analysis", "submit")}</div></div>
+ ${busy ? btn("cancel", "x", "Stop") : btn("submit", "arrow-up", "", "Run analysis", "submit" + (hasComposerInput() ? " ready" : ""))}</div></div>
  ${busy ? `<p id="progress" class="notice" role="status">${isChat() ? "Writing a reply…" : "Analyzing imagery…" + (device ? "" : " First model load can take a few minutes.")}</p>` : ""}
  ${!busy && !error && isChat() && !attachments.length && device && !turns.length ? '<p class="local-note">Chat runs on this device. Open-ended replies use a 397 MB model, saved when storage allows.</p>' : ""}
  ${error ? `<p class="notice warn" role="alert">${esc(error)}</p>` : disabled(mode) ? `<p class="notice">${disabled(mode)}. <a href="#guide">View setup</a></p>` : count ? `<p class="notice">${count === 2 ? (["composite", "optical_sar"].includes(mode) ? "One optical and one SAR image" : mode==="aligned"?"Two equal-sized optical images":"Two aligned images · Before, then after") : "One image"} · ${desc}${fixed ? " · Text sets the report title" : ""}</p>` : ""}`;
@@ -1540,6 +1545,7 @@ document.addEventListener("input", (e) => {
   if (el.id === "question") {
     question = el.value;
     resize(el);
+    syncSubmitState();
   }
   if (el.matches(".split input[type=range]")) {
     comparePosition = el.value;
